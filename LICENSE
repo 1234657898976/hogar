@@ -1,0 +1,31 @@
+SPDX-License-Identifier: AGPL-3.0-only
+
+AGAR2 V2
+Copyright (C) 2026 Sheng-Hong Guo <913223qaz@gmail.com>
+
+This software is dual-licensed:
+
+1. Open-Source / Academic / Research License (GNU AGPLv3):
+   You may redistribute and/or modify this program under the terms of the
+   GNU Affero General Public License as published by the Free Software
+   Foundation, version 3 of the License (AGPL-3.0).
+
+   The complete official text of GNU AGPLv3 is available at:
+   https://www.gnu.org/licenses/agpl-3.0.txt
+
+   Under AGPLv3, if you modify this program and allow users to interact
+   with it remotely over a computer network (including web hosting), you
+   MUST make the Corresponding Source Code of your modified version
+   freely available to all users under the same AGPLv3 license.
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+2. Commercial / Proprietary License:
+   If you wish to use, modify, distribute, or host AGAR2 V2 in a
+   proprietary or closed-source commercial product or service without
+   AGPLv3 copyleft obligations, you must obtain a separate written
+   commercial license from the copyright holder:
+   Sheng-Hong Guo <913223qaz@gmail.com>
+   See COMMERCIAL_LICENSE.md for details.

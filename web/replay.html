@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>AGAR2 Full-Map Replay與 1080p 宣傳片錄製器</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0e1116; color: #e6edf3; font-family: "Segoe UI", "Microsoft JhengHei", sans-serif; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  #toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; background: #161b22; border-bottom: 1px solid #30363d; font-size: 13px; }
+  #toolbar button, #toolbar select, #toolbar label.btn { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+  #toolbar button:hover, #toolbar label.btn:hover { background: #30363d; }
+  #toolbar button.rec { background: #b62324; border-color: #f85149; font-weight: 600; }
+  #toolbar button.rec.active { animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.6; } }
+  #scrubber { flex: 1; min-width: 160px; accent-color: #2f81f7; }
+  #stage { flex: 1; display: flex; align-items: center; justify-content: center; position: relative; background: #090c10; overflow: hidden; }
+  canvas { max-width: 100%; max-height: 100%; aspect-ratio: 16 / 9; background: #111; box-shadow: 0 12px 48px rgba(0,0,0,0.65); }
+  #hint { position: absolute; color: #8b949e; font-size: 16px; text-align: center; pointer-events: none; line-height: 1.7; }
+</style>
+</head>
+<body>
+<div id="toolbar">
+  <label class="btn">開啟 .a2rec<input id="fileInput" type="file" accept=".a2rec" hidden></label>
+  <button id="playBtn" disabled>播放</button>
+  <select id="speedSel">
+    <option value="0.5">0.5x</option>
+    <option value="1" selected>1x</option>
+    <option value="2">2x</option>
+    <option value="4">4x</option>
+  </select>
+  <button id="themeBtn">深色主題</button>
+  <input id="scrubber" type="range" min="0" max="0" value="0" disabled>
+  <span id="frameLabel">0 / 0</span>
+  <button id="recBtn" class="rec" disabled>錄製 1080p 宣傳片 (.webm)</button>
+  <span id="statusLabel" style="color:#8b949e;">等待載入</span>
+</div>
+<div id="stage">
+  <canvas id="cv" width="1920" height="1080"></canvas>
+  <div id="hint">拖曳 <b>.a2rec</b> 全場錄影檔至此，或點左上角「開啟 .a2rec」<br>支援 URL 參數：<code>?src=/replays/vps_v2_battle.a2rec</code></div>
+</div>
+<script>
+"use strict";
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const fileInput = document.getElementById("fileInput");
+const playBtn = document.getElementById("playBtn");
+const speedSel = document.getElementById("speedSel");
+const themeBtn = document.getElementById("themeBtn");
+const scrubber = document.getElementById("scrubber");
+const frameLabel = document.getElementById("frameLabel");
+const recBtn = document.getElementById("recBtn");
+const statusLabel = document.getElementById("statusLabel");
+const hint = document.getElementById("hint");
+
+let replay = null;
+let playing = false;
+let darkTheme = true;
+let curFrameFloat = 0;
+let lastRaf = 0;
+let recorder = null;
+let recChunks = [];
+let viewScale = 1, panX = 0, panY = 0;
+
+function parseA2RC(buf) {
+  const dv = new DataView(buf);
+  if (buf.byteLength < 18) throw new Error("檔案過小");
+  const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+  if (magic !== "A2RC") throw new Error("無效的 A2RC 檔頭");
+  const version = dv.getUint16(4, true);
+  if (version !== 1) throw new Error("不支援的版本: " + version);
+  const width = dv.getFloat32(6, true);
+  const height = dv.getFloat32(10, true);
+  const fps = dv.getUint16(14, true) || 20;
+  let off = 18;
+  const frames = [];
+  while (off + 24 <= buf.byteLength) {
+    const tick = Number(dv.getBigUint64(off, true)); off += 8;
+    const tickMs = dv.getFloat32(off, true); off += 4;
+    const humans = dv.getUint32(off, true); off += 4;
+    const bots = dv.getUint32(off, true); off += 4;
+    const count = dv.getUint32(off, true); off += 4;
+    const need = count * 10;
+    if (off + need > buf.byteLength) break;
+    const data = new Uint8Array(buf, off, need);
+    off += need;
+    frames.push({ tick, tickMs, humans, bots, count, data });
+  }
+  return { width, height, fps, frames };
+}
+
+function drawFrame(idx) {
+  if (!replay || !replay.frames.length) return;
+  const f = replay.frames[Math.max(0, Math.min(replay.frames.length - 1, idx))];
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = darkTheme ? "#0d1117" : "#f2fbff";
+  ctx.fillRect(0, 0, W, H);
+
+  const pad = 44;
+  const baseScale = Math.min((W - pad * 2) / replay.width, (H - pad * 2) / replay.height);
+  const scale = baseScale * viewScale;
+  const mapW = replay.width * scale;
+  const mapH = replay.height * scale;
+  const ox = (W - mapW) * 0.5 + panX;
+  const oy = (H - mapH) * 0.5 + panY;
+
+  // Grid (10x10 major grid)
+  ctx.save();
+  ctx.strokeStyle = darkTheme ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = 1; i < 10; i++) {
+    const gx = ox + (mapW * i) / 10;
+    const gy = oy + (mapH * i) / 10;
+    ctx.moveTo(gx, oy); ctx.lineTo(gx, oy + mapH);
+    ctx.moveTo(ox, gy); ctx.lineTo(ox + mapW, gy);
+  }
+  ctx.stroke();
+
+  // Map border
+  ctx.strokeStyle = "#f85149";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(ox, oy, mapW, mapH);
+
+  // Draw food first, then viruses/ejected, then players on top
+  const d = f.data;
+  const n = f.count;
+  const players = [];
+  for (let i = 0; i < n; i++) {
+    const o = i * 10;
+    const kind = d[o];
+    const xq = d[o + 1] | (d[o + 2] << 8);
+    const yq = d[o + 3] | (d[o + 4] << 8);
+    const rq = d[o + 5] | (d[o + 6] << 8);
+    const r = d[o + 7], g = d[o + 8], b = d[o + 9];
+    const px = ox + (xq / 65535) * mapW;
+    const py = oy + (yq / 65535) * mapH;
+    const rad = Math.max(kind === 1 ? 1.5 : 3.0, (rq * 0.5) * scale);
+    if (kind === 0) {
+      players.push(px, py, rad, r, g, b);
+    } else if (kind === 1) {
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+    } else {
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.beginPath();
+      ctx.arc(px, py, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  for (let i = 0; i < players.length; i += 6) {
+    const px = players[i], py = players[i + 1], rad = players[i + 2];
+    const r = players[i + 3], g = players[i + 4], b = players[i + 5];
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.strokeStyle = `rgb(${r * 0.65 | 0},${g * 0.65 | 0},${b * 0.65 | 0})`;
+    ctx.lineWidth = Math.max(1.2, rad * 0.14);
+    ctx.beginPath();
+    ctx.arc(px, py, rad, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Promo HUD overlay
+  ctx.save();
+  ctx.fillStyle = "rgba(0,0,0,0.58)";
+  ctx.fillRect(20, 18, 690, 48);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 24px 'Segoe UI', sans-serif";
+  ctx.textBaseline = "middle";
+  const spd = parseFloat(speedSel.value) || 1;
+  ctx.fillText(
+    `AGAR2 Full-Map Replay | ${f.humans} 玩家 | ${f.bots} BOT | ${f.count} 物件 | ${f.tickMs.toFixed(2)} ms/tick | ${spd}x`,
+    34, 42
+  );
+  ctx.restore();
+
+  scrubber.value = String(idx);
+  frameLabel.textContent = `${idx + 1} / ${replay.frames.length}`;
+}
+
+function loadBuffer(buf, name) {
+  replay = parseA2RC(buf);
+  hint.style.display = "none";
+  playBtn.disabled = false;
+  recBtn.disabled = false;
+  scrubber.disabled = false;
+  scrubber.max = String(Math.max(0, replay.frames.length - 1));
+  curFrameFloat = 0;
+  viewScale = 1; panX = 0; panY = 0;
+  statusLabel.textContent = `${name} (${replay.frames.length} 幀, ${replay.width}×${replay.height}, ${replay.fps}fps)`;
+  drawFrame(0);
+}
+
+function stopRecording() {
+  if (recorder && recorder.state !== "inactive") recorder.stop();
+}
+
+function tick(ts) {
+  if (playing && replay && replay.frames.length) {
+    if (!lastRaf) lastRaf = ts;
+    const dt = (ts - lastRaf) / 1000;
+    lastRaf = ts;
+    curFrameFloat += dt * replay.fps * (parseFloat(speedSel.value) || 1);
+    if (curFrameFloat >= replay.frames.length) {
+      curFrameFloat = replay.frames.length - 1;
+      playing = false;
+      playBtn.textContent = "播放";
+      stopRecording();
+    }
+    drawFrame(Math.floor(curFrameFloat));
+  } else {
+    lastRaf = ts;
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+playBtn.addEventListener("click", () => {
+  if (!replay) return;
+  if (curFrameFloat >= replay.frames.length - 1) curFrameFloat = 0;
+  playing = !playing;
+  playBtn.textContent = playing ? "暫停" : "播放";
+});
+scrubber.addEventListener("input", () => {
+  curFrameFloat = Number(scrubber.value) || 0;
+  drawFrame(Math.floor(curFrameFloat));
+});
+themeBtn.addEventListener("click", () => {
+  darkTheme = !darkTheme;
+  themeBtn.textContent = darkTheme ? "深色主題" : "淺色主題";
+  drawFrame(Math.floor(curFrameFloat));
+});
+fileInput.addEventListener("change", async () => {
+  const file = fileInput.files && fileInput.files[0];
+  if (!file) return;
+  loadBuffer(await file.arrayBuffer(), file.name);
+});
+document.body.addEventListener("dragover", e => e.preventDefault());
+document.body.addEventListener("drop", async e => {
+  e.preventDefault();
+  const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (!file) return;
+  loadBuffer(await file.arrayBuffer(), file.name);
+});
+recBtn.addEventListener("click", () => {
+  if (recorder && recorder.state === "recording") { stopRecording(); return; }
+  if (!replay) return;
+  recChunks = [];
+  const stream = cv.captureStream(60);
+  const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+    ? "video/webm;codecs=vp9"
+    : "video/webm;codecs=vp8";
+  recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6000000 });
+  recorder.ondataavailable = e => { if (e.data && e.data.size > 0) recChunks.push(e.data); };
+  recorder.onstop = () => {
+    recBtn.classList.remove("active");
+    recBtn.textContent = "錄製 1080p 宣傳片 (.webm)";
+    const blob = new Blob(recChunks, { type: "video/webm" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "dct-fullmap-promo.webm";
+    a.click();
+    statusLabel.textContent = `宣傳片已匯出 (${(blob.size / 1048576).toFixed(2)} MB)`;
+  };
+  curFrameFloat = 0;
+  playing = true;
+  playBtn.textContent = "暫停";
+  recBtn.classList.add("active");
+  recBtn.textContent = "停止並匯出 (.webm)";
+  recorder.start(200);
+});
+
+const src = new URLSearchParams(location.search).get("src");
+if (src) {
+  statusLabel.textContent = "下載回放中...";
+  fetch(src).then(r => {
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r.arrayBuffer();
+  }).then(b => loadBuffer(b, src)).catch(e => {
+    statusLabel.textContent = "載入失敗: " + e.message;
+  });
+}
+</script>
+</body>
+</html>

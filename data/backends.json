@@ -1,0 +1,8 @@
+[
+  {
+    "name": "Local AGAR2",
+    "endpoint": "/ws",
+    "engine": "agar2",
+    "statsPort": 0
+  }
+]

@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "count": 300,
+  "maxTotalPlayers": 300,
+  "decisionIntervalSec": 0.16,
+  "respawnDelaySec": 2.0,
+  "visionRadius": 2000.0,
+  "fearRadius": 600.0,
+  "huntRadius": 500.0,
+  "splitRatio": 1.4,
+  "skinChance": 0.65
+}

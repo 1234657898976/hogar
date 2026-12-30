@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="An agar.io client made for MultiOgar based servers.">
+    <meta name="keywords"
+        content="agario, agar, io, cell, cells, virus, bacteria, blob, game, games, web game, html5, fun, flash">
+    <meta name="robots" content="index, follow">
+    <meta property="og:image" content="http://agar.io/img/1200x630.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="viewport"
+        content="minimal-ui, width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <title>AGAR2 Client (Anonymous Authors)</title>
+    <link id="favicon" rel="icon" type="image/png" href="assets/img/favicon.png" />
+    <link href="https://fonts.googleapis.com/css?family=Ubuntu:700" rel="stylesheet" type="text/css">
+    <link href="https://maxcdn.bootstrapcdn.com/bootstrap/3.3.4/css/bootstrap.min.css" rel="stylesheet">
+    <link href="assets/css/index.css" rel="stylesheet">
+    <script src="assets/js/jquery-1.11.3.min.js"></script>
+</head>
+
+<body>
+    <div class="modal fade" id="inPageModal" role="dialog">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <button type="button" class="close" data-dismiss="modal">&times;</button>
+                    <h4 id="inPageModalTitle" class="modal-title">載入失敗</h4>
+                </div>
+                <div id="inPageModalBody" class="modal-body">
+                    <p>載入失敗，請檢查網路連線！</p>
+                    <div class="center">
+                        <div class="loader"></div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-default" data-dismiss="modal">關閉</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div id="overlays">
+        <div id="helloDialog">
+            <form role="form">
+                <div class="form-group">
+                    <h2 id="title">AGAR2 Client</h2>
+                </div>
+                <div class="form-group">
+                    <label>帳號 A</label>
+                    <div class="nick-row">
+                        <input id="skinA" class="form-control skin-input save" data-box-id="51" placeholder="皮膚名稱 或 圖片/GIF 網址" maxlength="500" />
+                        <input id="nameA" class="form-control save" data-box-id="0" placeholder="名字 A" maxlength="30" />
+                        <div id="skin-preview-a" class="skin-preview" onclick="openSkinsList('skinA')"></div>
+                    </div>
+
+                    <label>帳號 B</label>
+                    <div class="nick-row">
+                        <input id="skinB" class="form-control skin-input save" data-box-id="52" placeholder="皮膚名稱 或 圖片/GIF 網址" maxlength="500" />
+                        <input id="nameB" class="form-control save" data-box-id="50" placeholder="名字 B" maxlength="30" />
+                        <div id="skin-preview-b" class="skin-preview" onclick="openSkinsList('skinB')"></div>
+                    </div>
+
+                    <script src="assets/js/settings.js"></script>
+                    <br clear="both" />
+                </div>
+                <div class="form-group">
+                    <label>伺服器</label>
+                    <select id="gamemode" class="form-control" required>
+                        <option selected disabled>正在載入伺服器...</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <button type="button" id="play-btn"
+                        onclick="playActive(); return false;"
+                        class="btn btn-play btn-success btn-needs-server" style="width:100%">遊玩</button>
+                    <button onclick="$('#settings, #instructions').toggle(); return false;"
+                        class="btn btn-info btn-settings" id="settings-btn"><i
+                            class="glyphicon glyphicon-cog"></i></button>
+                    <br clear="both" />
+                </div>
+                <div id="settings" class="checkbox" style="display:none;">
+                    <div class="form-group" id="mainform">
+                        <button id="spectate-btn" onclick="spectate(); return false;" style="width: 100%"
+                            class="btn btn-warning btn-spectate btn-needs-server">觀戰
+                        </button>
+                        <br clear="both" />
+                    </div>
+                    <div style="margin: 6px;">
+                        <label><input type="checkbox" class="save" data-box-id="1"
+                                onchange="setSkins(!$(this).is(':checked'));">隱藏皮膚</label>
+                        <label><input type="checkbox" class="save" data-box-id="2"
+                                onchange="setNames(!$(this).is(':checked'));">隱藏名字</label>
+                        <label><input type="checkbox" class="save" data-box-id="4"
+                                onchange="setColors($(this).is(':checked'));">隱藏顏色</label>
+                        <label><input type="checkbox" class="save" data-box-id="7"
+                                onchange="setChatHide($(this).is(':checked'));">隱藏聊天</label>
+                        <label><input type="checkbox" class="save" data-box-id="8"
+                                onchange="setMinimap($(this).is(':checked'));">隱藏小地圖</label>
+                        <label><input type="checkbox" class="save" data-box-id="10"
+                                onchange="setGrid($(this).is(':checked'));">隱藏格線</label>
+                        <label><input type="checkbox" class="save" data-box-id="17"
+                                onchange="setFood($(this).is(':checked'));">隱藏食物</label>
+                        <label><input type="checkbox" class="save" data-box-id="13"
+                                onchange="setStats($(this).is(':checked'));">隱藏狀態</label>
+                        <label><input type="checkbox" class="save" data-box-id="5"
+                                onchange="setShowMass($(this).is(':checked'));">顯示質量</label>
+                        <label><input type="checkbox" class="save" data-box-id="3"
+                                onchange="setDarkTheme($(this).is(':checked'));">暗色主題</label>
+                        <label><input type="checkbox" class="save" data-box-id="9"
+                                onchange="setCellBorder($(this).is(':checked'));" checked>球邊框</label>
+                        <label><input type="checkbox" class="save" data-box-id="18"
+                                onchange="setJelly($(this).is(':checked'));">果凍物理</label>
+                        <label><input type="checkbox" class="save" data-box-id="16"
+                                onchange="setTextOutline($(this).is(':checked'));" checked>文字描邊</label>
+                        <label><input type="checkbox" id="noAutoZoom"
+                                onchange="toggleAutoZoom($(this).is(':checked'));" checked>關閉自動縮放</label>
+                        <label><input type="checkbox" id="p2pToggle" class="save" data-box-id="20"
+                                onchange="setP2PEnabled($(this).is(':checked'));" checked>低延遲直連模式</label>
+                        <div style="margin-top:6px;">
+                            <label>渲染引擎（切換後自動重新整理）：</label>
+                            <select id="renderMode" class="form-control" style="width:240px;display:inline-block;" onchange="setRenderMode(this.value);">
+                                <option value="auto">自動（有GPU用WebGL2 / 無GPU用2D）</option>
+                                <option value="webgl2">WebGL2（GPU 加速）</option>
+                                <option value="2d">Canvas 2D（無GPU省電）</option>
+                            </select>
+                        </div>
+                        <div style="margin-top:6px;">
+                            <label>渲染解析度（即時生效，無GPU建議 50%）：</label>
+                            <select id="renderScale" class="form-control" style="width:240px;display:inline-block;" onchange="setRenderScale(this.value);">
+                                <option value="1">100%（原始解析度）</option>
+                                <option value="0.75">75%（平衡效能）</option>
+                                <option value="0.5">50%（無GPU極速 / 省4倍像素）</option>
+                            </select>
+                        </div>
+                        <label><input type="checkbox" class="save" data-box-id="12"
+                                onchange="setTransparency($(this).is(':checked'));">透視</label>
+                        <label><input type="checkbox" class="save" data-box-id="14"
+                                onchange="setMapBorders($(this).is(':checked'));">地圖邊界</label>
+                        <label><input type="checkbox" class="save" data-box-id="15"
+                                onchange="setSectors($(this).is(':checked'));">地圖分區</label>
+                        <label><input type="checkbox" class="save" data-box-id="19"
+                                onchange="setCellPos($(this).is(':checked'));">球座標</label>
+                        <p> </p>
+                        <table>
+                            <tr>
+                                <td>
+                                    <label>排行榜文字顏色 (自己)</label>
+                                    <input class="form-control" id="lbColor" placeholder="預設 HEX = FAA" value=""
+                                        style="width:180px;">
+                                </td>
+                                <td>
+                                    <label>名字文字顏色</label>
+                                    <input class="form-control" id="nameColor" placeholder="預設 HEX = FFF" value=""
+                                        style="width:180px;">
+                                </td>
+                            </tr>
+                            <tr>
+                                <td>
+                                    <label>球邊框顏色</label>
+                                    <input class="form-control" id="cellBorderColor" placeholder="預設 HEX = 000"
+                                        value="" style="width:180px;">
+                                </td>
+                                <td>
+                                    <label>音效音量</label>
+                                    <input class="form-control" id="soundsVolume" placeholder="預設 = 0.5 | 最大 = 1"
+                                        value="" step="0.1" type="number" min="0" max="1" style="width:180px;">
+                                </td>
+                            </tr>
+                            <tr>
+                                <td>
+                                    <label>活躍容器環顏色</label>
+                                    <input class="form-control" id="ringColorActive" placeholder="預設 = FF0000" value="FF0000" style="width:180px;">
+                                </td>
+                                <td>
+                                    <label>非活躍容器環顏色</label>
+                                    <input class="form-control" id="ringColorInactive" placeholder="預設 = 0088FF" value="0088FF" style="width:180px;">
+                                </td>
+                            </tr>
+                            <tr>
+                                <td>
+                                    <label>容器環寬度: <span id="ringWidthValue">6</span>%</label>
+                                    <input type="range" id="ringWidth" min="1" max="100" value="6" style="width:180px;">
+                                </td>
+                            </tr>
+                            <tr>
+                                <td>
+                                    <label>GIF 播放速度: <span id="gifSpeedValue">1.0</span>x</label>
+                                    <input type="range" id="gifSpeed" min="0.1" max="5" step="0.1" value="1" style="width:180px;">
+                                </td>
+                                <td>
+                                    <label><input type="checkbox" id="gifFreezeFirstFrame">關閉 GIF 動畫(只顯示第一幀)</label>
+                                </td>
+                            </tr>
+                        </table>
+                    </div>
+                </div>
+            </form>
+            <div id="instructions">
+                <hr />
+                <center>
+                    <span class="text-muted">
+                        移動<b>滑鼠</b>控制你的球<br />
+                        按<b>空白鍵</b>分身<br />
+                        按<b>W</b>吐球<br />
+                        按<b>TAB</b>切換活躍容器 (A/B)<br />
+                        按<b>ALT</b>切換顯示模式 (1-單體 / 2-分屏 / 3-縫合)<br />
+                        按<b>E</b>分身小弟<br />
+                        按<b>R</b>讓小弟吐球<br />
+                        按<b>T</b>凍結/解凍小弟<br />
+                        按<b>P</b>讓小弟吃食物<br />
+                        按<b>Q</b>(遊戲中) 讓小弟跟隨你的球<br />
+                    </span>
+                </center>
+            </div>
+            <div id="footer">
+                <hr />
+                <center>
+                    <span class="text-muted">(Anonymous Authors)</span>
+                </center>
+            </div>
+        </div>
+    </div>
+    <div id="connecting" style="display:none;">
+        <div
+            style="width: 350px; background-color: #FFFFFF; margin: 100px auto; border-radius: 15px; padding: 5px 15px 5px 15px;">
+            <h2>連線中...</h2>
+            <p> 如果無法連線，請檢查是否有防毒軟體或防火牆阻擋連線。
+            </p>
+        </div>
+    </div>
+    <div id="canvas-container">
+        <canvas id="canvasC"></canvas>
+        <canvas id="canvasA"></canvas>
+        <canvas id="canvasB"></canvas>
+    </div>
+    <div id="mode-indicator">模式 1 (單體) | ● A | ● B | 活躍: A</div>
+    <input type="text" id="chat_textbox" placeholder="按Enter聊天" maxlength="200" />
+    <div style="font-family:'Ubuntu'">&nbsp;</div>
+    <script src="assets/js/containerLayout.js"></script>
+    <script src="assets/js/inputManager.js"></script>
+    <script src="assets/js/containerManager.js?v=gl6"></script>
+    <script src="assets/js/main_out.js?v=gl6"></script>
+    <script src="assets/js/bootstrap.min.js"></script>
+</body>
+
+</html>

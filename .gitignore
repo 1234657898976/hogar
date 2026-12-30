@@ -1,0 +1,5 @@
+target/
+*.exe
+*.a2rec
+data/secrets.json
+.DS_Store
