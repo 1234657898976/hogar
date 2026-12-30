@@ -1,6 +1,6 @@
-# AGAR2 V2
+# HOGAR (High-speed Ogar)
 
-**Scaling Browser-Based Real-Time Multiplayer Games on Constrained Hardware: Zero-Ghost Dynamic Clustering, Hybrid Transport, and Sub-100 ms Crash Failover**
+**HOGAR: Scaling Browser-Based Real-Time Multiplayer Games on Constrained Hardware**
 
 - **Author**: Sheng-Hong Guo (`Independent Researcher`, Kaohsiung, Taiwan) — `913223qaz@gmail.com`
 - **License**: **GNU AGPLv3** + **Commercial Dual License** (see [`LICENSE`](LICENSE) and [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md))
@@ -50,4 +50,4 @@ Example (plaintext ablation on local server):
 ```
 
 ## Commercial Licensing
-AGAR2 V2 is freely available for academic, research, and AGPLv3-compliant open-source use. For closed-source or proprietary commercial licensing without AGPLv3 obligations, please contact **Sheng-Hong Guo** (`913223qaz@gmail.com`).
+HOGAR is freely available for academic, research, and AGPLv3-compliant open-source use. For closed-source or proprietary commercial licensing without AGPLv3 obligations, please contact **Sheng-Hong Guo** (`913223qaz@gmail.com`).
