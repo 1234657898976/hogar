@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -22,12 +23,22 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+func simBinaryPath(t *testing.T, v2Dir string) string {
+	t.Helper()
+	binName := "agar2-v2-sim"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	simBin := filepath.Join(v2Dir, "target", "release", binName)
+	if _, err := os.Stat(simBin); err != nil {
+		t.Skipf("sim binary not built yet at %s: %v", simBin, err)
+	}
+	return simBin
+}
+
 func TestWebRTCP2POfferDisabledAndRoundtrip(t *testing.T) {
 	v2Dir, _ := filepath.Abs("..")
-	simBin := filepath.Join(v2Dir, "target", "release", "agar2-v2-sim.exe")
-	if _, err := os.Stat(simBin); err != nil {
-		t.Skipf("sim binary not built yet: %v", err)
-	}
+	simBin := simBinaryPath(t, v2Dir)
 
 	// Free port for sim
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -159,10 +170,7 @@ func TestWebRTCP2POfferDisabledAndRoundtrip(t *testing.T) {
 
 func TestLiveMasterSlaveDynamicSwitch(t *testing.T) {
 	v2Dir, _ := filepath.Abs("..")
-	simBin := filepath.Join(v2Dir, "target", "release", "agar2-v2-sim.exe")
-	if _, err := os.Stat(simBin); err != nil {
-		t.Skipf("sim binary not built yet: %v", err)
-	}
+	simBin := simBinaryPath(t, v2Dir)
 
 	freePort := func() string {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -541,10 +549,7 @@ func foSnapHasMine(pay []byte) bool {
 
 func TestSuddenCrashAutoFailoverUserImpact(t *testing.T) {
 	v2Dir, _ := filepath.Abs("..")
-	simBin := filepath.Join(v2Dir, "target", "release", "agar2-v2-sim.exe")
-	if _, err := os.Stat(simBin); err != nil {
-		t.Skipf("sim binary not built yet: %v", err)
-	}
+	simBin := simBinaryPath(t, v2Dir)
 
 	freePort := func() string {
 		l, err := net.Listen("tcp", "127.0.0.1:0")

@@ -1,0 +1,15 @@
+{
+  "simIntlinkListen": "127.0.0.1:3031",
+  "simSecondaryIntlink": "127.0.0.1:3033",
+  "autoFailover": true,
+  "gatewayListen": "127.0.0.1:3030",
+  "adminListen": "127.0.0.1:3032",
+  "checkpointTicks": 100,
+  "maxConnectionsPerIp": 16,
+  "rateLimitFramesPerSec": 120,
+  "p2pEnabled": true,
+  "p2pStunUrls": [
+    "stun:stun.l.google.com:19302",
+    "stun:stun.cloudflare.com:3478"
+  ]
+}

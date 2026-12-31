@@ -1,6 +1,6 @@
 [
   {
-    "name": "Local AGAR2",
+    "name": "Local HOGAR",
     "endpoint": "/ws",
     "engine": "agar2",
     "statsPort": 0

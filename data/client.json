@@ -1,0 +1,8 @@
+{
+  "mode3DefaultZoom": 0.3,
+  "mode3MinZoom": 0.00001,
+  "mode3MaxZoom": 5.0,
+  "mode3ZoomSensitivity": 0.98,
+  "netMagic": "5AF3C0DE",
+  "debug": false
+}
