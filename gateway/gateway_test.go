@@ -189,3 +189,39 @@ func TestBotSkinsStaticRoute(t *testing.T) {
 		t.Fatal("path traversal via /bot-skins/ must never return 200")
 	}
 }
+
+func TestAdminConfigStripsUTF8BOMAndSkipsInvalid(t *testing.T) {
+	tmp := t.TempDir()
+	bom := []byte{0xEF, 0xBB, 0xBF}
+	_ = os.WriteFile(filepath.Join(tmp, "world.json"), []byte(`{"serverName":"HOGAR Server","width":60000}`), 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, "backends.json"), append(bom, []byte(`[{"id":"main"}]`)...), 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, "client.json"), []byte(`{broken json`), 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, "secrets.json"), []byte(`{"adminPassword":"secret"}`), 0o644)
+
+	auth, _ := NewAdminAuth("secret")
+	router := NewSimRouter("127.0.0.1:1", "", "t", false)
+	p2p := NewP2PManager(true, nil)
+	st := &GatewayStats{startedAt: time.Now()}
+	mux := buildMux(tmp, tmp, ServicesConfig{RateLimitFramesPerSec: 120}, router, p2p, auth, st, NewIPConnTracker(8), "")
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/api/config", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rw := httptest.NewRecorder()
+	mux.ServeHTTP(rw, req)
+	if rw.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rw.Code)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(rw.Body.Bytes(), &got); err != nil {
+		t.Fatalf("expected valid json from /admin/api/config, got err=%v body=%s", err, rw.Body.String())
+	}
+	if _, ok := got["world"]; !ok {
+		t.Fatalf("expected world key in response: %v", got)
+	}
+	if _, ok := got["backends"]; !ok {
+		t.Fatalf("expected backends key (with BOM stripped) in response: %v", got)
+	}
+	if _, ok := got["client"]; ok {
+		t.Fatalf("expected malformed client.json to be skipped, got: %v", got["client"])
+	}
+}

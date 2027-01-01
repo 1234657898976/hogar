@@ -88,6 +88,9 @@ pub struct SessionCipher {
     session_key: [u8; 32],
     encode_op: [u8; 256],
     decode_op: [u8; 256],
+    client_random: u64,
+    server_random: u64,
+    session_seed: u32,
     debug_identity: bool,
 }
 
@@ -146,8 +149,20 @@ impl SessionCipher {
             session_key,
             encode_op,
             decode_op,
+            client_random,
+            server_random,
+            session_seed,
             debug_identity,
         }
+    }
+
+    pub fn params(&self) -> (u64, u64, u32, bool) {
+        (
+            self.client_random,
+            self.server_random,
+            self.session_seed,
+            self.debug_identity,
+        )
     }
 
     pub fn apply_keystream(&self, seq: u16, data: &mut [u8]) {

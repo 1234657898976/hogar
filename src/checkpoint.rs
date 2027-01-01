@@ -165,6 +165,7 @@ pub fn restore_into(world: &mut World, data: &[u8]) -> Result<(), String> {
                 cell_indices: Vec::new(),
                 reconnect_token,
                 alive_prev: false,
+                last_migrated_sec: -10.0,
             },
         );
     }
@@ -252,6 +253,180 @@ pub fn restore_into(world: &mut World, data: &[u8]) -> Result<(), String> {
     world.virus_count = virus_count;
     world.rebuild_grid();
     Ok(())
+}
+
+/// Merges a checkpoint snapshot into an existing live world without clearing surviving entities.
+/// Used for partial-outage shard recovery (`MSG_SHARD_MERGE`). Returns merged human `(player_id, reconnect_token)` pairs.
+pub fn merge_into(world: &mut World, data: &[u8]) -> Result<Vec<(crate::world::PlayerId, u64)>, String> {
+    if data.len() < 14 {
+        return Err("checkpoint too short".into());
+    }
+    let payload_len = data.len() - 8;
+    let body = &data[..payload_len];
+    let expected = u64::from_be_bytes(data[payload_len..].try_into().unwrap());
+    let actual = fnv1a_64(body);
+    if actual != expected {
+        return Err(format!(
+            "checkpoint checksum mismatch: expected {expected:#x}, got {actual:#x}"
+        ));
+    }
+
+    let mut cur = 0usize;
+    let read_exact = |cur: &mut usize, n: usize| -> Result<&[u8], String> {
+        if *cur + n > body.len() {
+            return Err("checkpoint truncated".into());
+        }
+        let s = &body[*cur..*cur + n];
+        *cur += n;
+        Ok(s)
+    };
+    let read_u8 = |cur: &mut usize| -> Result<u8, String> { Ok(read_exact(cur, 1)?[0]) };
+    let read_u16 = |cur: &mut usize| -> Result<u16, String> {
+        Ok(u16::from_be_bytes(read_exact(cur, 2)?.try_into().unwrap()))
+    };
+    let read_u32 = |cur: &mut usize| -> Result<u32, String> {
+        Ok(u32::from_be_bytes(read_exact(cur, 4)?.try_into().unwrap()))
+    };
+    let read_u64 = |cur: &mut usize| -> Result<u64, String> {
+        Ok(u64::from_be_bytes(read_exact(cur, 8)?.try_into().unwrap()))
+    };
+    let read_f64 = |cur: &mut usize| -> Result<f64, String> {
+        Ok(f64::from_be_bytes(read_exact(cur, 8)?.try_into().unwrap()))
+    };
+
+    if read_exact(&mut cur, 4)? != MAGIC {
+        return Err("checkpoint magic mismatch".into());
+    }
+    let ver = read_u16(&mut cur)?;
+    if ver != VERSION {
+        return Err(format!("unsupported checkpoint version: {ver}"));
+    }
+
+    let _tick = read_u64(&mut cur)?;
+    let _sim_time = read_f64(&mut cur)?;
+    let next_entity_id = read_u64(&mut cur)?;
+    let next_player_id = read_u64(&mut cur)?;
+    let _food_seed = read_u64(&mut cur)?;
+    let _virus_seed = read_u64(&mut cur)?;
+    let _game_seed = read_u64(&mut cur)?;
+
+    let mut merged_humans = Vec::new();
+    let pcount = read_u32(&mut cur)? as usize;
+    for _ in 0..pcount {
+        let id = read_u64(&mut cur)?;
+        let nlen = read_u8(&mut cur)? as usize;
+        let name = std::str::from_utf8(read_exact(&mut cur, nlen)?)
+            .map_err(|_| "invalid player name utf8".to_string())?
+            .to_string();
+        let is_bot = read_u8(&mut cur)? != 0;
+        let target_x = read_f64(&mut cur)?;
+        let target_y = read_f64(&mut cur)?;
+        let reconnect_token = read_u64(&mut cur)?;
+        if !world.players.contains_key(&id) {
+            if !is_bot && reconnect_token != 0 {
+                merged_humans.push((id, reconnect_token));
+            }
+            world.players.insert(
+                id,
+                PlayerState {
+                    id,
+                    name,
+                    is_bot,
+                    connected: is_bot,
+                    disconnected_at_sec: if is_bot { None } else { Some(world.sim_time) },
+                    spectate: false,
+                    target_x,
+                    target_y,
+                    last_eject_sec: None,
+                    pending_split: false,
+                    pending_eject: false,
+                    cell_ids: Vec::new(),
+                    cell_indices: Vec::new(),
+                    reconnect_token,
+                    alive_prev: false,
+                    last_migrated_sec: -10.0,
+                },
+            );
+        }
+    }
+
+    let mut existing_ids: std::collections::HashSet<u64> = world
+        .entities
+        .iter()
+        .filter(|e| !e.removed)
+        .map(|e| e.id)
+        .collect();
+    let invuln_until = world.sim_time + world.cfg.rollback_invuln_sec;
+    let ecount = read_u32(&mut cur)? as usize;
+    for _ in 0..ecount {
+        let id = read_u64(&mut cur)?;
+        let x = read_f64(&mut cur)?;
+        let y = read_f64(&mut cur)?;
+        let mass = read_f64(&mut cur)?;
+        let boost_dist = read_f64(&mut cur)?;
+        let boost_dx = read_f64(&mut cur)?;
+        let boost_dy = read_f64(&mut cur)?;
+        let tag = read_u8(&mut cur)?;
+        let kind = match tag {
+            0 => {
+                let owner = read_u64(&mut cur)?;
+                let born_sec = read_f64(&mut cur)?;
+                EntityKind::Player {
+                    owner,
+                    born_sec,
+                    can_remerge: false,
+                    invuln_until,
+                }
+            }
+            1 => EntityKind::Food {
+                extra: read_u8(&mut cur)? != 0,
+            },
+            2 => {
+                let subtype = VirusSubtype::from_index(read_u8(&mut cur)? as usize);
+                let feeder_acc_sec = read_f64(&mut cur)?;
+                EntityKind::Virus {
+                    subtype,
+                    feeder_acc_sec,
+                }
+            }
+            3 => EntityKind::Ejected,
+            other => return Err(format!("unknown entity tag in checkpoint: {other}")),
+        };
+        if !existing_ids.insert(id) {
+            continue;
+        }
+        match kind {
+            EntityKind::Player { owner, .. } => {
+                if let Some(p) = world.players.get_mut(&owner) {
+                    p.cell_ids.push(id);
+                    p.cell_indices.push(world.entities.len());
+                    p.alive_prev = true;
+                }
+            }
+            EntityKind::Food { extra: false } => world.natural_food_count += 1,
+            EntityKind::Food { extra: true } => world.extra_food_count += 1,
+            EntityKind::Virus { .. } => world.virus_count += 1,
+            EntityKind::Ejected => {}
+        }
+        let mut e = Entity {
+            id,
+            kind,
+            x,
+            y,
+            mass: 0.0,
+            radius: 0.0,
+            boost_dist,
+            boost_dx,
+            boost_dy,
+            removed: false,
+        };
+        e.set_mass(mass);
+        world.entities.push(e);
+    }
+
+    world.align_next_ids(next_entity_id, next_player_id);
+    world.rebuild_grid();
+    Ok(merged_humans)
 }
 
 pub fn load_from_file(world: &mut World, path: &Path) -> Result<(), String> {

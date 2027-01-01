@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -183,7 +185,12 @@ var allowedConfigs = map[string]string{
 	"client":   "client.json",
 }
 
+func stripUTF8BOM(raw []byte) []byte {
+	return bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+}
+
 func atomicWriteJSON(path string, raw []byte) error {
+	raw = stripUTF8BOM(raw)
 	var tmpCheck json.RawMessage
 	if err := json.Unmarshal(raw, &tmpCheck); err != nil {
 		return err
@@ -272,12 +279,20 @@ func registerAdminRoutes(mux *http.ServeMux, dataDir string, auth *AdminAuth, st
 		out := map[string]json.RawMessage{}
 		for name, rel := range allowedConfigs {
 			raw, err := os.ReadFile(filepath.Join(dataDir, rel))
-			if err == nil {
-				out[name] = json.RawMessage(raw)
+			if err != nil {
+				continue
 			}
+			raw = bytes.TrimSpace(stripUTF8BOM(raw))
+			if !json.Valid(raw) {
+				log.Printf("[admin] skipping invalid json config %s (%s)", name, rel)
+				continue
+			}
+			out[name] = json.RawMessage(raw)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(out)
+		if err := json.NewEncoder(w).Encode(out); err != nil {
+			log.Printf("[admin] failed to encode config response: %v", err)
+		}
 	})
 
 	mux.HandleFunc("/admin/api/config/", func(w http.ResponseWriter, r *http.Request) {
@@ -374,6 +389,75 @@ func registerAdminRoutes(mux *http.ServeMux, dataDir string, auth *AdminAuth, st
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "activeSimNode": router.ActiveKey()})
 	})
 
+	if enableWorldReset {
+		mux.HandleFunc("/admin/api/world/reset", func(w http.ResponseWriter, r *http.Request) {
+			setAdminSecHeaders(w)
+			if !auth.IsAuthorized(r) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if router == nil {
+				http.Error(w, "router unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if err := router.ResetWorld(); err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		})
+
+		mux.HandleFunc("/admin/api/cluster/secondary", func(w http.ResponseWriter, r *http.Request) {
+			setAdminSecHeaders(w)
+			if !auth.IsAuthorized(r) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			var body struct {
+				Addr string `json:"addr"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+				http.Error(w, "invalid json", http.StatusBadRequest)
+				return
+			}
+			if router == nil {
+				http.Error(w, "router unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			addr := strings.TrimSpace(body.Addr)
+			if err := router.SetSecondaryAddr(addr); err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			svcPath := filepath.Join(dataDir, "services.json")
+			if raw, err := os.ReadFile(svcPath); err == nil {
+				raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+				var m map[string]any
+				if json.Unmarshal(raw, &m) == nil {
+					m["simSecondaryIntlink"] = addr
+					if out, err := json.MarshalIndent(m, "", "  "); err == nil {
+						_ = atomicWriteJSON(svcPath, append(out, '\n'))
+					}
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "simSecondaryIntlink": addr})
+		})
+	}
+
 	mux.HandleFunc("/root/admin.html", func(w http.ResponseWriter, r *http.Request) {
 		setAdminSecHeaders(w)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -386,89 +470,3 @@ func registerAdminRoutes(mux *http.ServeMux, dataDir string, auth *AdminAuth, st
 		_, _ = w.Write([]byte(statsHTML))
 	})
 }
-
-const adminHTML = `<!doctype html>
-<html lang="zh-Hant">
-<head><meta charset="utf-8"><title>AGAR2 V2 管理台</title>
-<style>
-body{font-family:system-ui,sans-serif;background:#111827;color:#f3f4f6;max-width:960px;margin:24px auto;padding:0 16px}
-.card{background:#1f2937;border-radius:10px;padding:16px;margin-bottom:16px}
-input,textarea,button{font:inherit;border-radius:6px;border:1px solid #374151;background:#111827;color:#f9fafb;padding:8px}
-button{background:#2563eb;border:none;cursor:pointer;padding:8px 16px}
-button:hover{background:#1d4ed8}
-textarea{width:100%;height:140px;font-family:monospace;box-sizing:border-box}
-pre{background:#0b1220;padding:12px;border-radius:8px;overflow:auto}
-</style></head>
-<body>
-<h1>AGAR2 V2 管理台</h1>
-<div class="card" id="loginCard">
-  <h3>管理員登入</h3>
-  <input id="pw" type="password" placeholder="請輸入管理密碼">
-  <button onclick="login()">登入</button>
-  <span id="loginMsg"></span>
-</div>
-<div id="panel" style="display:none">
-  <div class="card"><h3>服務狀態 <button onclick="loadAll()">重新整理</button> <button onclick="logout()">登出</button></h3><pre id="statusOut"></pre></div>
-  <div class="card"><h3>伺服器 P2P (WebRTC) 開關</h3>
-    <p>目前狀態：<b id="p2pState">載入中...</b></p>
-    <button onclick="setP2P(true)">開啟伺服器 P2P</button>
-    <button style="background:#dc2626" onclick="setP2P(false)">關閉伺服器 P2P（強制走 WS）</button>
-    <span id="p2pMsg"></span>
-  </div>
-  <div class="card"><h3>叢集節點與動態資源切換</h3>
-    <pre id="clusterOut">載入中...</pre>
-    <button onclick="switchNode('secondary')">切換至從機 (secondary)</button>
-    <button style="background:#059669" onclick="switchNode('primary')">切回主機 (primary)</button>
-    <span id="switchMsg"></span>
-  </div>
-  <div class="card"><h3>設定編輯（world / services / bots / backends / client）</h3>
-    <select id="cfgName" onchange="showCfg()"><option>world</option><option>services</option><option>bots</option><option>backends</option><option>client</option></select>
-    <button onclick="saveCfg()">儲存</button> <span id="saveMsg"></span>
-    <textarea id="cfgText"></textarea>
-  </div>
-</div>
-<script>
-let configs = {};
-async function login(){
-  const r = await fetch('/admin/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('pw').value})});
-  if(r.ok){document.getElementById('loginCard').style.display='none';document.getElementById('panel').style.display='block';loadAll();}
-  else document.getElementById('loginMsg').textContent='密碼錯誤';
-}
-async function logout(){await fetch('/admin/api/logout',{method:'POST'});location.reload();}
-async function loadAll(){
-  const s = await fetch('/admin/api/status');
-  if(!s.ok){document.getElementById('loginCard').style.display='block';document.getElementById('panel').style.display='none';return;}
-  const st = await s.json();
-  document.getElementById('statusOut').textContent = JSON.stringify(st,null,2);
-  document.getElementById('p2pState').textContent = st.p2pEnabled ? '開啟 (ON)' : '關閉 (OFF)';
-  document.getElementById('clusterOut').textContent = JSON.stringify({activeSimNode: st.activeSimNode, lastCheckpointBytes: st.lastCheckpointBytes, nodes: st.simNodes}, null, 2);
-  configs = await (await fetch('/admin/api/config')).json();
-  showCfg();
-}
-async function setP2P(enabled){
-  const r = await fetch('/admin/api/p2p',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled})});
-  document.getElementById('p2pMsg').textContent = r.ok ? (enabled ? '已開啟' : '已關閉') : '切換失敗';
-  if(r.ok) loadAll();
-}
-async function switchNode(target){
-  document.getElementById('switchMsg').textContent = '切換中...';
-  const r = await fetch('/admin/api/cluster/switch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target})});
-  const j = await r.json().catch(()=>({}));
-  document.getElementById('switchMsg').textContent = r.ok ? ('已切換至 ' + j.activeSimNode) : ('失敗：' + (j.error||r.status));
-  loadAll();
-}
-function showCfg(){const k=document.getElementById('cfgName').value;document.getElementById('cfgText').value=JSON.stringify(configs[k]||{},null,2);}
-async function saveCfg(){
-  const k=document.getElementById('cfgName').value;
-  const r = await fetch('/admin/api/config/'+k,{method:'PUT',headers:{'Content-Type':'application/json'},body:document.getElementById('cfgText').value});
-  document.getElementById('saveMsg').textContent = r.ok ? '已儲存' : '儲存失敗';
-  if(r.ok) loadAll();
-}
-loadAll();
-</script></body></html>`
-
-const statsHTML = `<!doctype html>
-<html lang="zh-Hant"><head><meta charset="utf-8"><title>AGAR2 V2 監測</title>
-<style>body{font-family:system-ui,sans-serif;background:#111827;color:#f3f4f6;max-width:720px;margin:24px auto;padding:0 16px}pre{background:#1f2937;padding:16px;border-radius:10px}</style></head>
-<body><h1>AGAR2 V2 即時監測</h1><pre id="out">載入中...</pre>
-<script>async function tick(){try{const r=await fetch('/stats');document.getElementById('out').textContent=JSON.stringify(await r.json(),null,2);}catch(e){}}tick();setInterval(tick,2000);</script></body></html>`

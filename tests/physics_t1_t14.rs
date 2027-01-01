@@ -841,3 +841,68 @@ fn t30_near_target_spawns_around_giant_partner_not_top_left() {
         );
     }
 }
+
+#[test]
+fn t31_map_occupancy_and_world_reset_preserves_humans() {
+    let mut cfg = load_base_cfg();
+    cfg.width = 10000.0;
+    cfg.height = 10000.0;
+    cfg.food_amount = 50;
+    cfg.virus_amount = 5;
+    let mut w = World::new(cfg);
+
+    let human = w.add_player("Human", false);
+    let _bot = w.add_player("BotA", true);
+    w.spawn_player_cell_at(human, 5000.0, 5000.0, 10000.0, 0.0); // r = 1000 -> area = pi * 1e6
+    let occ = w.player_area_ratio();
+    let expected = (std::f64::consts::PI * 1_000_000.0) / 100_000_000.0;
+    assert!((occ - expected).abs() < 1e-6, "occ={occ} expected={expected}");
+    assert!(
+        (w.max_player_area_ratio() - expected).abs() < 1e-6,
+        "max single-player ratio matches single owner"
+    );
+    assert!(w.can_safely_spawn(300.0), "open map allows spawning");
+
+    // Blanket the entire 10000x10000 map with giant cell (r = 8000)
+    w.spawn_player_cell_at(human, 5000.0, 5000.0, 640_000.0, 0.0);
+    assert!(!w.can_safely_spawn(300.0), "completely covered map blocks spawning");
+
+    w.reset_world(9999);
+    assert!(w.players.contains_key(&human), "human player record preserved");
+    assert_eq!(w.players.len(), 1, "bot records cleared on reset");
+    assert_eq!(w.player_cell_count(human), 0, "human cells cleared");
+    assert_eq!(w.natural_food_count, 50, "food respawned");
+    assert_eq!(w.virus_count, 5, "viruses respawned");
+    assert!((w.player_area_ratio() - 0.0).abs() < 1e-9, "occupancy reset to 0");
+    assert!((w.max_player_area_ratio() - 0.0).abs() < 1e-9, "max player occ reset to 0");
+    assert!(w.can_safely_spawn(300.0), "reset map allows spawning again");
+}
+
+#[test]
+fn t32_reset_world_with_new_config_reloads_params() {
+    let mut cfg = load_base_cfg();
+    cfg.width = 10000.0;
+    cfg.height = 10000.0;
+    cfg.food_amount = 20;
+    cfg.virus_amount = 2;
+    let mut w = World::new(cfg.clone());
+    let human = w.add_player("Human", false);
+    w.spawn_player_cell_at(human, 5000.0, 5000.0, 1000.0, 0.0);
+
+    let mut new_cfg = cfg;
+    new_cfg.width = 15000.0;
+    new_cfg.height = 12000.0;
+    new_cfg.food_amount = 45;
+    new_cfg.virus_amount = 6;
+    let dims_changed = w.reset_world_with_config(Some(new_cfg), 12345);
+    assert!(dims_changed, "dimensions changed should return true");
+    assert!(w.players.contains_key(&human), "human preserved across config reload");
+    assert_eq!(w.player_cell_count(human), 0, "cells cleared");
+    assert!((w.cfg.width - 15000.0).abs() < 1e-6);
+    assert!((w.cfg.height - 12000.0).abs() < 1e-6);
+    assert_eq!(w.natural_food_count, 45);
+    assert_eq!(w.virus_count, 6);
+
+    let same_dims = w.reset_world_with_config(None, 67890);
+    assert!(!same_dims, "reset without config change keeps dims");
+}

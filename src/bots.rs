@@ -13,6 +13,7 @@ pub struct BotSystem {
     respawn_at: BTreeMap<PlayerId, f64>,
     split_cooldown_until: BTreeMap<PlayerId, f64>,
     wander: BTreeMap<PlayerId, (f64, f64)>,
+    quota_override: Option<usize>,
     query_buf: Vec<usize>,
 }
 
@@ -27,8 +28,35 @@ impl BotSystem {
             respawn_at: BTreeMap::new(),
             split_cooldown_until: BTreeMap::new(),
             wander: BTreeMap::new(),
+            quota_override: None,
             query_buf: Vec::new(),
         }
+    }
+
+    pub fn set_quota_override(&mut self, quota: Option<usize>) {
+        self.quota_override = quota;
+    }
+
+    pub fn adopt_bot(&mut self, pid: PlayerId, sim_time: f64, rng: &mut crate::rng::Rng) {
+        if !self.bot_ids.contains(&pid) {
+            self.bot_ids.push(pid);
+        }
+        self.respawn_at.remove(&pid);
+        self.next_decide_at
+            .entry(pid)
+            .or_insert(sim_time + rng.range_f64(0.0, self.cfg.decision_interval_sec.max(0.05)));
+        self.wander.entry(pid).or_insert_with(|| {
+            let angle = rng.range_f64(0.0, TAU);
+            (angle, sim_time + rng.range_f64(2.0, 4.0))
+        });
+    }
+
+    pub fn release_bot(&mut self, pid: PlayerId) {
+        self.bot_ids.retain(|&id| id != pid);
+        self.next_decide_at.remove(&pid);
+        self.respawn_at.remove(&pid);
+        self.split_cooldown_until.remove(&pid);
+        self.wander.remove(&pid);
     }
 
     pub fn load_names(path: &Path) -> Vec<String> {
@@ -45,6 +73,9 @@ impl BotSystem {
     pub fn desired_bot_count(&self, human_count: usize) -> usize {
         if !self.cfg.enabled || self.cfg.count == 0 {
             return 0;
+        }
+        if let Some(q) = self.quota_override {
+            return q;
         }
         if self.cfg.max_total_players > 0 {
             self.cfg
@@ -159,6 +190,15 @@ impl BotSystem {
 
     pub fn bot_ids(&self) -> &[PlayerId] {
         &self.bot_ids
+    }
+
+    pub fn reload_config(&mut self, cfg: BotConfig, names: Option<Vec<String>>) {
+        self.cfg = cfg;
+        if let Some(n) = names {
+            if !n.is_empty() {
+                self.names = n;
+            }
+        }
     }
 
     /// Rebuilds internal bot scheduling state from the current world (after checkpoint restore/handoff).
@@ -357,6 +397,67 @@ impl BotSystem {
                 let scale = (influence / distance) * inv_dist;
                 rx += dx * scale;
                 ry += dy * scale;
+            }
+        }
+
+        // Cross-shard ghost awareness so bots react to players/food/viruses across shard boundaries.
+        if !world.ghost_by_shard.is_empty() {
+            for g in world.ghost_by_shard.values().flatten() {
+                let dx = g.x - bx;
+                let dy = g.y - by;
+                let dist_sq = dx * dx + dy * dy;
+                if dist_sq > vision2 {
+                    continue;
+                }
+                let nr = g.radius;
+                let influence = match g.kind {
+                    EntityKind::Player { owner, .. } if owner == pid => continue,
+                    EntityKind::Player { .. } => {
+                        if br > nr * eat_ratio {
+                            nr * 2.5
+                        } else if nr > br * eat_ratio {
+                            -nr
+                        } else {
+                            -(nr / br) / 3.0
+                        }
+                    }
+                    EntityKind::Food { .. } => 1.0,
+                    EntityKind::Ejected => {
+                        if br > nr * eat_ratio {
+                            nr
+                        } else {
+                            0.0
+                        }
+                    }
+                    EntityKind::Virus { subtype, .. } => {
+                        if br > nr * eat_ratio {
+                            if cell_count >= virus_max {
+                                nr * 2.5
+                            } else {
+                                -1.0
+                            }
+                        } else if subtype == VirusSubtype::Feeder && nr > br * eat_ratio {
+                            -1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                };
+                if influence == 0.0 {
+                    continue;
+                }
+                if influence > 0.0 {
+                    let scale = influence / dist_sq.max(1.0);
+                    rx += dx * scale;
+                    ry += dy * scale;
+                } else {
+                    let raw_dist = dist_sq.sqrt();
+                    let distance = (raw_dist - br - nr).max(1.0);
+                    let inv_dist = if raw_dist > 1e-6 { 1.0 / raw_dist } else { 1.0 };
+                    let scale = (influence / distance) * inv_dist;
+                    rx += dx * scale;
+                    ry += dy * scale;
+                }
             }
         }
 

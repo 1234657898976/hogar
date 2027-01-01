@@ -91,6 +91,9 @@ pub struct WorldConfig {
     pub eat_ratio: f64,
     pub mobile_physics: bool,
     pub rollback_invuln_sec: f64,
+    pub auto_reset_fill_ratio: f64,
+    pub auto_reset_hold_sec: f64,
+    pub auto_reset_when_no_spawn: bool,
 }
 
 impl WorldConfig {
@@ -186,7 +189,7 @@ impl WorldConfig {
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.trim().to_string())
-                .unwrap_or_else(|| "AGAR2 Benchmark Server".to_string()),
+                .unwrap_or_else(|| "HOGAR Server".to_string()),
             width: req_pos("width")?,
             height: req_pos("height")?,
             seed: req_u64("seed")?,
@@ -246,6 +249,20 @@ impl WorldConfig {
             eat_ratio: req_pos("eatRatio")?,
             mobile_physics: req_bool("mobilePhysics")?,
             rollback_invuln_sec: req_f64("rollbackInvulnSec")?,
+            auto_reset_fill_ratio: j
+                .get("autoResetFillRatio")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0)
+                .unwrap_or(0.90),
+            auto_reset_hold_sec: j
+                .get("autoResetHoldSec")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(10.0),
+            auto_reset_when_no_spawn: j
+                .get("autoResetWhenNoSpawn")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
         };
 
         cfg.validate()?;
@@ -285,6 +302,15 @@ impl WorldConfig {
         }
         if self.eat_ratio < 1.0 {
             return Err("eatRatio must be >= 1.0".to_string());
+        }
+        if !self.auto_reset_fill_ratio.is_finite()
+            || self.auto_reset_fill_ratio < 0.0
+            || self.auto_reset_fill_ratio > 1.0
+        {
+            return Err("autoResetFillRatio must be in 0.0..=1.0".to_string());
+        }
+        if !self.auto_reset_hold_sec.is_finite() || self.auto_reset_hold_sec < 0.0 {
+            return Err("autoResetHoldSec must be >= 0.0".to_string());
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 {
   "name": "world-a",
-  "serverName": "HOGAR Benchmark Server",
+  "serverName": "HOGAR Server",
   "width": 60000,
   "height": 60000,
   "seed": 20261229,
@@ -49,5 +49,8 @@
   "ejectVirus": false,
   "eatRatio": 1.15,
   "mobilePhysics": false,
-  "rollbackInvulnSec": 2.0
+  "rollbackInvulnSec": 2.0,
+  "autoResetFillRatio": 0.0,
+  "autoResetHoldSec": 10.0,
+  "autoResetWhenNoSpawn": false
 }

@@ -102,7 +102,8 @@ fn main() {
             "--role" if i + 1 < args.len() => {
                 standby = args[i + 1].eq_ignore_ascii_case("standby")
                     || args[i + 1].eq_ignore_ascii_case("slave")
-                    || args[i + 1].eq_ignore_ascii_case("secondary");
+                    || args[i + 1].eq_ignore_ascii_case("secondary")
+                    || args[i + 1].eq_ignore_ascii_case("shard");
                 i += 2;
             }
             "--node-name" if i + 1 < args.len() => {
@@ -160,6 +161,12 @@ fn main() {
             standby,
             record_path,
             record_every,
+            world_cfg_path: Some(cfg_path),
+            bots_cfg_path: Some(bots_path),
+            bots_names_path: Some(names_path),
+            bots_skins_dir: Some(bots_skins_dir),
+            web_skins_dir: Some(web_skins_dir),
+            bot_override,
             stop: Arc::new(AtomicBool::new(false)),
         };
         if let Err(e) = run_server(cfg, bot_cfg, names, opts) {

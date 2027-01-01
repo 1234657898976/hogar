@@ -17,6 +17,10 @@ pub const MSG_CLOSE: u8 = 0x05;
 pub const MSG_SHARD_STATE: u8 = 0x06;
 pub const MSG_SHARD_ACK: u8 = 0x07;
 pub const MSG_CONTROL: u8 = 0x08;
+pub const MSG_BOUNDARY_SYNC: u8 = 0x09;
+pub const MSG_ENTITY_MIGRATE: u8 = 0x0A;
+pub const MSG_SHARD_LOAD: u8 = 0x0B;
+pub const MSG_SHARD_MERGE: u8 = 0x0C;
 
 pub const CTRL_REGISTER: u8 = 1;
 pub const CTRL_WELCOME: u8 = 2;
@@ -28,6 +32,11 @@ pub const CTRL_HANDOFF_COMMIT: u8 = 7;
 pub const CTRL_HANDOFF_ABORT: u8 = 8;
 pub const CTRL_ROUTE_UPDATE: u8 = 9;
 pub const CTRL_METRICS: u8 = 10;
+pub const CTRL_WORLD_RESET: u8 = 11;
+pub const CTRL_SHARD_MAP: u8 = 12;
+pub const CTRL_GLOBAL_LB: u8 = 13;
+pub const CTRL_CHAT_BROADCAST: u8 = 14;
+pub const CTRL_SESSION_BIND: u8 = 15;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {

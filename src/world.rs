@@ -1,11 +1,118 @@
 use crate::config::{mass_to_radius, WorldConfig};
 use crate::grid::SpatialGrid;
 use crate::rng::Rng;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::TAU;
 
 pub type EntityId = u64;
 pub type PlayerId = u64;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShardBounds {
+    pub min_x: f64,
+    pub min_y: f64,
+    pub max_x: f64,
+    pub max_y: f64,
+}
+
+impl ShardBounds {
+    #[inline]
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.min_x && x <= self.max_x && y >= self.min_y && y <= self.max_y
+    }
+
+    #[inline]
+    pub fn contains_expanded(&self, x: f64, y: f64, margin: f64) -> bool {
+        x >= self.min_x - margin
+            && x <= self.max_x + margin
+            && y >= self.min_y - margin
+            && y <= self.max_y + margin
+    }
+
+    #[inline]
+    pub fn intersects_aabb(&self, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> bool {
+        self.min_x <= max_x && self.max_x >= min_x && self.min_y <= max_y && self.max_y >= min_y
+    }
+
+    #[inline]
+    pub fn intersect(&self, other: &ShardBounds) -> Option<ShardBounds> {
+        let min_x = self.min_x.max(other.min_x);
+        let min_y = self.min_y.max(other.min_y);
+        let max_x = self.max_x.min(other.max_x);
+        let max_y = self.max_y.min(other.max_y);
+        if min_x <= max_x && min_y <= max_y {
+            Some(ShardBounds {
+                min_x,
+                min_y,
+                max_x,
+                max_y,
+            })
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn expanded(&self, margin: f64, world_w: f64, world_h: f64) -> ShardBounds {
+        ShardBounds {
+            min_x: (self.min_x - margin).max(0.0),
+            min_y: (self.min_y - margin).max(0.0),
+            max_x: (self.max_x + margin).min(world_w),
+            max_y: (self.max_y + margin).min(world_h),
+        }
+    }
+
+    #[inline]
+    pub fn sq_dist_to_point(&self, x: f64, y: f64) -> f64 {
+        let dx = if x < self.min_x {
+            self.min_x - x
+        } else if x > self.max_x {
+            x - self.max_x
+        } else {
+            0.0
+        };
+        let dy = if y < self.min_y {
+            self.min_y - y
+        } else if y > self.max_y {
+            y - self.max_y
+        } else {
+            0.0
+        };
+        dx * dx + dy * dy
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ShardAssignment {
+    pub id: u16,
+    pub bounds: ShardBounds,
+    pub food_quota: usize,
+    pub virus_quota: usize,
+    pub bot_quota: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct GhostEntity {
+    pub id: EntityId,
+    pub kind: EntityKind,
+    pub x: f64,
+    pub y: f64,
+    pub mass: f64,
+    pub radius: f64,
+    pub src_shard_id: u16,
+}
+
+#[derive(Clone, Debug)]
+pub struct MigratedPlayer {
+    pub state: PlayerState,
+    pub cells: Vec<Entity>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MigrationBatch {
+    pub players: Vec<MigratedPlayer>,
+    pub loose_entities: Vec<Entity>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VirusSubtype {
@@ -90,6 +197,7 @@ pub struct PlayerState {
     pub cell_indices: Vec<usize>,
     pub reconnect_token: u64,
     pub alive_prev: bool,
+    pub last_migrated_sec: f64,
 }
 
 pub struct World {
@@ -106,6 +214,12 @@ pub struct World {
     pub food_rng: Rng,
     pub virus_rng: Rng,
     pub game_rng: Rng,
+    pub shard_id: u16,
+    pub shard_bounds: ShardBounds,
+    pub id_stride: u64,
+    pub food_quota: usize,
+    pub virus_quota: usize,
+    pub ghost_by_shard: HashMap<u16, Vec<GhostEntity>>,
     grid: SpatialGrid,
     grid_dirty: bool,
     query_buf: Vec<usize>,
@@ -131,6 +245,14 @@ impl World {
 
     pub fn new_empty(cfg: WorldConfig) -> Self {
         let seed = cfg.seed;
+        let full_bounds = ShardBounds {
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: cfg.width,
+            max_y: cfg.height,
+        };
+        let food_quota = cfg.food_amount;
+        let virus_quota = cfg.virus_amount;
         let grid = SpatialGrid::new(cfg.width, cfg.height, cfg.grid_cell_size);
         Self {
             cfg,
@@ -146,6 +268,12 @@ impl World {
             food_rng: Rng::new(seed ^ 0x4f1b_bcd7_1111_0001),
             virus_rng: Rng::new(seed ^ 0x9e37_79b9_2222_0002),
             game_rng: Rng::new(seed ^ 0xd1b5_4a32_3333_0003),
+            shard_id: 0,
+            shard_bounds: full_bounds,
+            id_stride: 1,
+            food_quota,
+            virus_quota,
+            ghost_by_shard: HashMap::new(),
             grid,
             grid_dirty: true,
             query_buf: Vec::new(),
@@ -280,15 +408,67 @@ impl World {
     }
 
     #[inline]
+    fn align_id(cur: u64, shard_id: u16, stride: u64) -> u64 {
+        let stride = stride.max(1);
+        let rem = (shard_id as u64) % stride;
+        let base = cur.max(1);
+        let offset = (base - 1) % stride;
+        if offset == rem {
+            base
+        } else if rem > offset {
+            base + (rem - offset)
+        } else {
+            base + (stride - offset + rem)
+        }
+    }
+
+    pub fn set_id_allocator(&mut self, shard_id: u16, stride: u64) {
+        let stride = stride.max(1);
+        self.shard_id = shard_id;
+        self.id_stride = stride;
+        self.next_entity_id = Self::align_id(self.next_entity_id, shard_id, stride);
+        self.next_player_id = Self::align_id(self.next_player_id, shard_id, stride);
+    }
+
+    pub fn set_shard_bounds(&mut self, bounds: ShardBounds, food_quota: usize, virus_quota: usize) {
+        self.shard_bounds = ShardBounds {
+            min_x: bounds.min_x.clamp(0.0, self.cfg.width),
+            min_y: bounds.min_y.clamp(0.0, self.cfg.height),
+            max_x: bounds.max_x.clamp(0.0, self.cfg.width),
+            max_y: bounds.max_y.clamp(0.0, self.cfg.height),
+        };
+        if self.shard_bounds.max_x < self.shard_bounds.min_x {
+            self.shard_bounds.max_x = self.shard_bounds.min_x;
+        }
+        if self.shard_bounds.max_y < self.shard_bounds.min_y {
+            self.shard_bounds.max_y = self.shard_bounds.min_y;
+        }
+        self.food_quota = food_quota;
+        self.virus_quota = virus_quota;
+    }
+
+    pub fn set_ghost_entities(&mut self, src_shard_id: u16, list: Vec<GhostEntity>) {
+        if list.is_empty() {
+            self.ghost_by_shard.remove(&src_shard_id);
+        } else {
+            self.ghost_by_shard.insert(src_shard_id, list);
+        }
+    }
+
+    pub fn clear_ghosts_except(&mut self, active_ids: &HashSet<u16>) {
+        self.ghost_by_shard.retain(|k, _| active_ids.contains(k));
+    }
+
+    #[inline]
     fn alloc_entity_id(&mut self) -> EntityId {
         let id = self.next_entity_id;
-        self.next_entity_id += 1;
+        self.next_entity_id += self.id_stride.max(1);
         id
     }
 
     pub fn add_player(&mut self, name: impl Into<String>, is_bot: bool) -> PlayerId {
         let id = self.next_player_id;
-        self.next_player_id += 1;
+        self.next_player_id += self.id_stride.max(1);
         let token = self.game_rng.next_u64();
         let cx = self.cfg.width * 0.5;
         let cy = self.cfg.height * 0.5;
@@ -310,6 +490,7 @@ impl World {
                 cell_indices: Vec::new(),
                 reconnect_token: token,
                 alive_prev: false,
+                last_migrated_sec: -10.0,
             },
         );
         id
@@ -422,8 +603,12 @@ impl World {
     }
 
     pub fn spawn_natural_food(&mut self) -> EntityId {
-        let x = self.food_rng.range_f64(0.0, self.cfg.width);
-        let y = self.food_rng.range_f64(0.0, self.cfg.height);
+        let x = self
+            .food_rng
+            .range_f64(self.shard_bounds.min_x, self.shard_bounds.max_x);
+        let y = self
+            .food_rng
+            .range_f64(self.shard_bounds.min_y, self.shard_bounds.max_y);
         let mass = if self.cfg.food_mass_grow {
             self.food_rng
                 .range_f64(self.cfg.food_min_mass, self.cfg.food_max_mass)
@@ -566,10 +751,19 @@ impl World {
     pub fn find_safe_spawn(&mut self, radius: f64, near_target: Option<(f64, f64)>) -> (f64, f64) {
         self.ensure_grid();
         let margin_edge = radius.min(self.cfg.width * 0.45).min(self.cfg.height * 0.45);
-        let min_x = margin_edge;
-        let max_x = (self.cfg.width - margin_edge).max(min_x);
-        let min_y = margin_edge;
-        let max_y = (self.cfg.height - margin_edge).max(min_y);
+        let global_min_x = margin_edge;
+        let global_max_x = (self.cfg.width - margin_edge).max(global_min_x);
+        let global_min_y = margin_edge;
+        let global_max_y = (self.cfg.height - margin_edge).max(global_min_y);
+        let (min_x, max_x, min_y, max_y) = if near_target.is_some() {
+            (global_min_x, global_max_x, global_min_y, global_max_y)
+        } else {
+            let sx0 = self.shard_bounds.min_x.max(global_min_x).min(global_max_x);
+            let sx1 = self.shard_bounds.max_x.max(sx0).min(global_max_x);
+            let sy0 = self.shard_bounds.min_y.max(global_min_y).min(global_max_y);
+            let sy1 = self.shard_bounds.max_y.max(sy0).min(global_max_y);
+            (sx0, sx1, sy0, sy1)
+        };
         let safe_margin = 80.0;
         let search_r = radius + safe_margin + mass_to_radius(self.cfg.player_max_mass).max(1600.0);
 
@@ -779,6 +973,7 @@ impl World {
 
         // 3. Move players, apply boost & decay, update remerge, check auto-split
         let boost_frac = 1.0 - (8.0_f64 / 9.0_f64).powf(dt / 0.04);
+        #[allow(clippy::manual_is_multiple_of)]
         let do_decay = self.tick % (self.cfg.tick_rate as u64) == 0;
         let max_size_r = mass_to_radius(self.cfg.player_max_mass);
         let mut auto_splits = std::mem::take(&mut self.auto_splits_buf);
@@ -1083,13 +1278,12 @@ impl World {
         }
         self.eat_candidates = cands;
 
-        // 5. Maintain natural food & virus quotas
-        while self.natural_food_count < self.cfg.food_amount {
+        // 5. Maintain natural food & virus quotas (per-shard when sharded)
+        while self.natural_food_count < self.food_quota {
             self.spawn_natural_food();
         }
-        while self.virus_count < self.cfg.virus_amount
-            && self.virus_count < self.cfg.virus_natural_max_amount
-        {
+        let virus_target = self.virus_quota.min(self.cfg.virus_natural_max_amount);
+        while self.virus_count < virus_target {
             if self.spawn_natural_virus().is_none() {
                 break;
             }
@@ -1630,6 +1824,353 @@ impl World {
         for p in self.players.values_mut() {
             p.alive_prev = !p.cell_ids.is_empty();
         }
+    }
+
+    pub fn player_area_ratio(&self) -> f64 {
+        let map_area = (self.cfg.width * self.cfg.height).max(1.0);
+        let mut cell_area = 0.0f64;
+        for e in &self.entities {
+            if e.removed {
+                continue;
+            }
+            if matches!(e.kind, EntityKind::Player { .. }) {
+                cell_area += std::f64::consts::PI * e.radius * e.radius;
+            }
+        }
+        (cell_area / map_area).max(0.0)
+    }
+
+    pub fn max_player_area_ratio(&self) -> f64 {
+        let map_area = (self.cfg.width * self.cfg.height).max(1.0);
+        let mut by_owner: BTreeMap<PlayerId, f64> = BTreeMap::new();
+        for e in &self.entities {
+            if e.removed {
+                continue;
+            }
+            if let EntityKind::Player { owner, .. } = e.kind {
+                *by_owner.entry(owner).or_insert(0.0) += std::f64::consts::PI * e.radius * e.radius;
+            }
+        }
+        let max_area = by_owner.values().copied().fold(0.0f64, f64::max);
+        (max_area / map_area).max(0.0)
+    }
+
+    pub fn can_safely_spawn(&mut self, radius: f64) -> bool {
+        self.ensure_grid();
+        let margin_edge = radius.min(self.cfg.width * 0.45).min(self.cfg.height * 0.45);
+        let min_x = margin_edge;
+        let max_x = (self.cfg.width - margin_edge).max(min_x);
+        let min_y = margin_edge;
+        let max_y = (self.cfg.height - margin_edge).max(min_y);
+        let span_x = (max_x - min_x).max(1.0);
+        let span_y = (max_y - min_y).max(1.0);
+        let search_r = radius + 80.0 + mass_to_radius(self.cfg.player_max_mass).max(1600.0);
+        let mut buf = std::mem::take(&mut self.query_buf);
+        let grid_n = 10usize;
+        let mut found = false;
+        'outer: for gy in 0..grid_n {
+            let y = min_y + ((gy as f64 + 0.5) / grid_n as f64) * span_y;
+            for gx in 0..grid_n {
+                let x = min_x + ((gx as f64 + 0.5) / grid_n as f64) * span_x;
+                if self.min_spawn_clearance(x, y, radius, search_r, &mut buf) >= 0.0 {
+                    found = true;
+                    break 'outer;
+                }
+            }
+        }
+        self.query_buf = buf;
+        found
+    }
+
+    pub fn extract_migrations(
+        &mut self,
+        shards: &[ShardAssignment],
+        my_shard_id: u16,
+        hysteresis: f64,
+        migrate_all_loose: bool,
+    ) -> HashMap<u16, MigrationBatch> {
+        let mut batches: HashMap<u16, MigrationBatch> = HashMap::new();
+        if shards.len() <= 1 {
+            return batches;
+        }
+        let my_bounds = self.shard_bounds;
+        let find_target = |x: f64, y: f64| -> Option<u16> {
+            for s in shards {
+                if s.bounds.contains(x, y) {
+                    return Some(s.id);
+                }
+            }
+            shards
+                .iter()
+                .min_by(|a, b| {
+                    a.bounds
+                        .sq_dist_to_point(x, y)
+                        .total_cmp(&b.bounds.sq_dist_to_point(x, y))
+                        .then_with(|| a.id.cmp(&b.id))
+                })
+                .map(|s| s.id)
+        };
+
+        // Gather lower-ID ghost player cells for deterministic collision-boundary safety pull.
+        let mut lower_ghost_players: Vec<(f64, f64, f64, u16)> = Vec::new();
+        for (&src_id, glist) in &self.ghost_by_shard {
+            if src_id >= my_shard_id {
+                continue;
+            }
+            if !shards.iter().any(|s| s.id == src_id) {
+                continue;
+            }
+            for g in glist {
+                if let EntityKind::Player { owner, .. } = g.kind {
+                    // Never pull toward a stale ghost of a player we already own locally.
+                    if self.players.contains_key(&owner) {
+                        continue;
+                    }
+                    lower_ghost_players.push((g.x, g.y, g.radius, src_id));
+                }
+            }
+        }
+
+        const PULL_MARGIN: f64 = 160.0;
+        let mut move_players: Vec<(PlayerId, u16)> = Vec::new();
+        for (&pid, p) in &self.players {
+            let mut sx = 0.0;
+            let mut sy = 0.0;
+            let mut cnt = 0usize;
+            let mut pull_target: Option<u16> = None;
+            for &idx in &p.cell_indices {
+                if let Some(e) = self.entities.get(idx) {
+                    if e.removed {
+                        continue;
+                    }
+                    sx += e.x;
+                    sy += e.y;
+                    cnt += 1;
+                    if !lower_ghost_players.is_empty() {
+                        for &(gx, gy, gr, src_id) in &lower_ghost_players {
+                            let dx = e.x - gx;
+                            let dy = e.y - gy;
+                            let thr = e.radius + gr + PULL_MARGIN;
+                            if dx * dx + dy * dy <= thr * thr {
+                                pull_target = Some(match pull_target {
+                                    Some(cur) => cur.min(src_id),
+                                    None => src_id,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            if cnt == 0 {
+                continue;
+            }
+            let cx = sx / (cnt as f64);
+            let cy = sy / (cnt as f64);
+            let dst = if let Some(pt) = pull_target {
+                Some(pt)
+            } else if !my_bounds.contains_expanded(cx, cy, hysteresis)
+                && (migrate_all_loose || self.sim_time - p.last_migrated_sec >= 0.35)
+            {
+                find_target(cx, cy)
+            } else {
+                None
+            };
+            if let Some(target_id) = dst {
+                if target_id != my_shard_id && shards.iter().any(|s| s.id == target_id) {
+                    move_players.push((pid, target_id));
+                }
+            }
+        }
+
+        let mut migrated_any = false;
+        for (pid, target_id) in move_players {
+            if let Some(mut p) = self.players.remove(&pid) {
+                let mut cells = Vec::with_capacity(p.cell_indices.len());
+                for idx in p.cell_indices.drain(..) {
+                    if let Some(e) = self.entities.get_mut(idx) {
+                        if !e.removed {
+                            cells.push(e.clone());
+                            e.removed = true;
+                            migrated_any = true;
+                        }
+                    }
+                }
+                p.cell_ids.clear();
+                batches
+                    .entry(target_id)
+                    .or_default()
+                    .players
+                    .push(MigratedPlayer { state: p, cells });
+            }
+        }
+
+        let len = self.entities.len();
+        for idx in 0..len {
+            if self.entities[idx].removed {
+                continue;
+            }
+            let is_loose = match self.entities[idx].kind {
+                EntityKind::Player { .. } => false,
+                EntityKind::Ejected => true,
+                EntityKind::Virus { .. } => migrate_all_loose || self.entities[idx].is_moving(),
+                EntityKind::Food { .. } => migrate_all_loose,
+            };
+            if !is_loose {
+                continue;
+            }
+            let (ex, ey) = (self.entities[idx].x, self.entities[idx].y);
+            if my_bounds.contains(ex, ey) {
+                continue;
+            }
+            if let Some(target_id) = find_target(ex, ey) {
+                if target_id != my_shard_id {
+                    let cloned = self.entities[idx].clone();
+                    self.remove_entity(idx);
+                    batches
+                        .entry(target_id)
+                        .or_default()
+                        .loose_entities
+                        .push(cloned);
+                    migrated_any = true;
+                }
+            }
+        }
+
+        if migrated_any {
+            self.compact_removed();
+            self.grid_dirty = true;
+        }
+        batches
+    }
+
+    pub fn ingest_migration(&mut self, batch: MigrationBatch) {
+        let mut existing_ids: HashSet<EntityId> = self
+            .entities
+            .iter()
+            .filter(|e| !e.removed)
+            .map(|e| e.id)
+            .collect();
+        let mut max_eid = self.next_entity_id;
+        let mut max_pid = self.next_player_id;
+        let mut changed = false;
+
+        for mp in batch.players {
+            let pid = mp.state.id;
+            if pid >= max_pid {
+                max_pid = pid.saturating_add(1);
+            }
+            let mut pstate = mp.state;
+            pstate.cell_ids.clear();
+            pstate.cell_indices.clear();
+            for mut cell in mp.cells {
+                if cell.id >= max_eid {
+                    max_eid = cell.id.saturating_add(1);
+                }
+                cell.removed = false;
+                if existing_ids.insert(cell.id) {
+                    let idx = self.entities.len();
+                    pstate.cell_ids.push(cell.id);
+                    pstate.cell_indices.push(idx);
+                    self.entities.push(cell);
+                    changed = true;
+                }
+            }
+            pstate.alive_prev = !pstate.cell_ids.is_empty();
+            pstate.last_migrated_sec = self.sim_time;
+            self.players.insert(pid, pstate);
+        }
+
+        for mut ent in batch.loose_entities {
+            if ent.id >= max_eid {
+                max_eid = ent.id.saturating_add(1);
+            }
+            ent.removed = false;
+            if !existing_ids.insert(ent.id) {
+                continue;
+            }
+            match ent.kind {
+                EntityKind::Food { extra: false } => self.natural_food_count += 1,
+                EntityKind::Food { extra: true } => self.extra_food_count += 1,
+                EntityKind::Virus { .. } => self.virus_count += 1,
+                _ => {}
+            }
+            self.entities.push(ent);
+            changed = true;
+        }
+
+        self.next_entity_id = Self::align_id(max_eid, self.shard_id, self.id_stride);
+        self.next_player_id = Self::align_id(max_pid, self.shard_id, self.id_stride);
+        if changed {
+            self.grid_dirty = true;
+        }
+    }
+
+    pub fn align_next_ids(&mut self, min_entity_id: u64, min_player_id: u64) {
+        self.next_entity_id = Self::align_id(
+            self.next_entity_id.max(min_entity_id),
+            self.shard_id,
+            self.id_stride,
+        );
+        self.next_player_id = Self::align_id(
+            self.next_player_id.max(min_player_id),
+            self.shard_id,
+            self.id_stride,
+        );
+    }
+
+    pub fn reset_world(&mut self, new_seed: u64) {
+        self.entities.clear();
+        self.players.retain(|_, p| !p.is_bot);
+        let mut max_pid = 0u64;
+        for p in self.players.values_mut() {
+            if p.id > max_pid {
+                max_pid = p.id;
+            }
+            p.cell_ids.clear();
+            p.cell_indices.clear();
+            p.disconnected_at_sec = None;
+            p.last_eject_sec = None;
+            p.alive_prev = false;
+        }
+        self.next_entity_id = 1;
+        self.next_player_id = self.next_player_id.max(max_pid.saturating_add(1));
+        self.natural_food_count = 0;
+        self.extra_food_count = 0;
+        self.virus_count = 0;
+        self.food_rng = Rng::new(new_seed ^ 0x4f1b_bcd7_1111_0001);
+        self.virus_rng = Rng::new(new_seed ^ 0x9e37_79b9_2222_0002);
+        self.game_rng = Rng::new(new_seed ^ 0xd1b5_4a32_3333_0003);
+        let food_target = self.cfg.food_amount;
+        for _ in 0..food_target {
+            self.spawn_natural_food();
+        }
+        let virus_target = self.cfg.virus_amount;
+        for _ in 0..virus_target {
+            self.spawn_natural_virus();
+        }
+        self.rebuild_grid();
+    }
+
+    /// Resets the world and optionally applies a freshly loaded `WorldConfig`.
+    /// Returns `true` if map dimensions (`width` or `height`) changed.
+    pub fn reset_world_with_config(&mut self, new_cfg: Option<WorldConfig>, new_seed: u64) -> bool {
+        let mut dims_changed = false;
+        if let Some(cfg) = new_cfg {
+            dims_changed = (cfg.width - self.cfg.width).abs() > 1e-6
+                || (cfg.height - self.cfg.height).abs() > 1e-6;
+            let grid_changed = dims_changed
+                || (cfg.grid_cell_size - self.cfg.grid_cell_size).abs() > 1e-6;
+            self.cfg = cfg;
+            if grid_changed {
+                self.grid = SpatialGrid::new(
+                    self.cfg.width,
+                    self.cfg.height,
+                    self.cfg.grid_cell_size,
+                );
+            }
+        }
+        self.reset_world(new_seed);
+        dims_changed
     }
 
     pub fn state_hash(&self) -> u64 {

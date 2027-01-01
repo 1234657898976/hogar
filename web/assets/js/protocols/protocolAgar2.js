@@ -157,6 +157,7 @@ var protocolAgar2 = (function () {
     let entityOwners = new Map();
     let lastMouseX = 0, lastMouseY = 0, hasLastMouse = false;
     let lastInputSentAt = 0;
+    let pendingPlay = null;
     const FOOD_PALETTE = [
         "#ff5555", "#ff9933", "#ffdd33", "#66ee55",
         "#33ddaa", "#33bbff", "#5577ff", "#aa55ff",
@@ -328,6 +329,11 @@ var protocolAgar2 = (function () {
                 border.centerX = bw / 2; border.centerY = bh / 2;
                 if (!ctx.mapCenterSet()) ctx.setMapCenter(border.centerX, border.centerY);
                 ctx.onConnected();
+                if (pendingPlay) {
+                    const pp = pendingPlay;
+                    pendingPlay = null;
+                    sendPlay(pp.name, pp.spawnTarget);
+                }
                 clearPing();
                 pingLoopId = setInterval(() => {
                     pingSentAt = Date.now();
@@ -535,7 +541,11 @@ var protocolAgar2 = (function () {
     }
 
     function sendPlay(name, spawnTarget) {
-        if (!hasCipher) return;
+        if (!hasCipher) {
+            pendingPlay = { name: name || "", spawnTarget: spawnTarget || null };
+            return;
+        }
+        pendingPlay = null;
         let skin = null;
         let pureName = name || "";
         if (pureName.charAt(0) === "<") {

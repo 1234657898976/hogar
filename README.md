@@ -7,8 +7,8 @@
 - **Artifact Status**: Reproducible source code, default loopback configs, automated test suites, and benchmark harness (secrets, private keys, and deployment-specific credentials excluded).
 
 ## Architecture Overview
-- **Authoritative Simulation Engine (`src/`)**: Pure safe Rust (`#![forbid(unsafe_code)]`, 40 TPS), `SpatialGrid` with incremental bucket resets, parallel snapshot encoding (`std::thread::scope`), `Widest-Gap` connectivity-based dynamic cluster planner (`src/cluster.rs`), and FNV-1a warm checkpoints.
-- **Edge Gateway (`gateway/`)**: Go server implementing binary `INTLINK v1.1`, `CLIENT-WIRE v2` routing, WebRTC DataChannel support (`pion/webrtc/v4`), SSRF-safe `/skin-fetch`, per-IP connection caps, frame rate limiting, and synchronous warm-checkpoint auto-failover (`WS 4010`).
+- **Authoritative Simulation Engine (`src/`)**: Pure safe Rust (`#![forbid(unsafe_code)]`, 40 TPS), `SpatialGrid` with incremental bucket resets, parallel snapshot encoding (`std::thread::scope`), `Widest-Gap` connectivity-based dynamic cluster planner (`src/cluster.rs`), stride-64 disjoint sharding IDs, live boundary ghost sync / migration, and FNV-1a warm checkpoints (`merge_into`).
+- **Edge Gateway (`gateway/`)**: Go server implementing binary `INTLINK v1.1`, `CLIENT-WIRE v2` routing, live multi-slave `Widest-Gap` BSP coordinator (`gateway/shard_planner.go`, `RoutedConn`), WebRTC DataChannel support (`pion/webrtc/v4`), SSRF-safe `/skin-fetch`, per-IP connection caps, frame rate limiting, and synchronous warm-checkpoint auto-failover (`WS 4010`).
 - **Multi-Worker Browser Client (`web/`)**: Three `OffscreenCanvas` Web Workers supporting automatic WebGL2 / Canvas 2D selection, live `renderScale` (`100% / 75% / 50%`), and hybrid transport toggle.
 - **Zero-Dependency Load Generator (`gateway/cmd/loadtest/`)**: Supports `wss://`, `-proto agar2` (with `-debug` plaintext ablation flag), and `-proto moe`.
 
@@ -38,8 +38,9 @@ cd gateway && go build -o ../gateway-bin . && cd ..
 
 | Paper Result | Command / Notes |
 | :--- | :--- |
-| Rust physics, wire & clustering unit tests (40 tests) | `cargo test --release` |
+| Rust physics, wire, clustering & sharding unit tests (46 tests) | `cargo test --release` |
 | **Table 3 / Figure 4** (`Widest-Gap` vs. Grid 2x2/4x4 vs. Quadtree) | `cargo test --release --test wire_intlink_cluster cluster_algorithm_comparison_report -- --nocapture` |
+| **Table 4** (Live multi-slave `Widest-Gap` sharding & crash isolation) | `cargo build --release && cd gateway && go test -v -run "TestWidestGapBSPPlanner\|TestLiveMultiSlave" ./...` |
 | **10,000-BOT scaling benchmark** (40 TPS) | `cargo build --release && ./target/release/agar2-v2-sim --bench-bots` |
 | **Figure 5** (WebRTC P2P & sudden-kill failover) | `cargo build --release && cd gateway && go test -v -run "TestSuddenCrashAutoFailoverUserImpact\|TestLiveMasterSlaveDynamicSwitch\|TestWebRTCP2POfferDisabledAndRoundtrip" ./...` |
 | **Full Go integration tests** | `cargo build --release && cd gateway && go test -v ./...` |

@@ -142,8 +142,7 @@ func (m *P2PManager) MakeOfferHandler(
 				_ = dc.Close()
 				return
 			}
-			var simLink *SimLink
-			var connID uint64
+			var rc *RoutedConn
 			var registered atomic.Bool
 			var counted atomic.Bool
 			var winMu sync.Mutex
@@ -151,9 +150,8 @@ func (m *P2PManager) MakeOfferHandler(
 			winCount := 0
 
 			cleanup := func() {
-				if registered.CompareAndSwap(true, false) && simLink != nil {
-					simLink.UnregisterConn(connID)
-					_ = simLink.SendClose(connID, 0)
+				if registered.CompareAndSwap(true, false) && rc != nil {
+					rc.Close(0)
 				}
 				if counted.CompareAndSwap(true, false) {
 					st.p2pActiveConns.Add(-1)
@@ -161,38 +159,45 @@ func (m *P2PManager) MakeOfferHandler(
 				closePC()
 			}
 
-			dc.OnOpen(func() {
-				dcOpened.Store(true)
-				id, link, err := router.RegisterConn(func(msgType byte, payload []byte) {
-					switch msgType {
-					case msgData:
-						st.framesOut.Add(1)
-						st.bytesOut.Add(uint64(len(payload)))
-						_ = dc.Send(payload)
-					case msgClose:
-						if len(payload) > 0 && payload[0] == closeReasonMigrating {
-							// Send 1-byte migrating marker so client reconnects in ~150ms
-							_ = dc.Send([]byte{0xFF})
+			var regOnce sync.Once
+			ensureRegistered := func() bool {
+				regOnce.Do(func() {
+					dcOpened.Store(true)
+					c, err := router.RegisterConn(func(msgType byte, payload []byte) {
+						switch msgType {
+						case msgData:
+							st.framesOut.Add(1)
+							st.bytesOut.Add(uint64(len(payload)))
+							_ = dc.Send(payload)
+						case msgClose:
+							if len(payload) > 0 && payload[0] == closeReasonMigrating {
+								// Send 1-byte migrating marker so client reconnects in ~150ms
+								_ = dc.Send([]byte{0xFF})
+							}
+							_ = dc.Close()
+							cleanup()
 						}
+					})
+					if err != nil {
 						_ = dc.Close()
-						cleanup()
+						closePC()
+						return
 					}
+					rc = c
+					registered.Store(true)
+					st.p2pActiveConns.Add(1)
+					counted.Store(true)
+					_ = rc.SendOpen("p2p:" + ip)
 				})
-				if err != nil {
-					_ = dc.Close()
-					closePC()
-					return
-				}
-				connID = id
-				simLink = link
-				registered.Store(true)
-				st.p2pActiveConns.Add(1)
-				counted.Store(true)
-				_ = simLink.SendOpen(connID, "p2p:"+ip)
+				return registered.Load() && rc != nil
+			}
+
+			dc.OnOpen(func() {
+				ensureRegistered()
 			})
 
 			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-				if !registered.Load() || simLink == nil {
+				if !ensureRegistered() {
 					return
 				}
 				if len(msg.Data) > wsMaxFrameBytes {
@@ -216,7 +221,7 @@ func (m *P2PManager) MakeOfferHandler(
 				}
 				st.framesIn.Add(1)
 				st.bytesIn.Add(uint64(len(msg.Data)))
-				if err := simLink.Send(msgData, connID, msg.Data); err != nil {
+				if err := rc.SendData(msg.Data); err != nil {
 					_ = dc.Close()
 					cleanup()
 				}

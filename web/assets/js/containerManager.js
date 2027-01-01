@@ -57,9 +57,9 @@ var ContainerManager = (function () {
         if (server && typeof server === "object") serverObj = server;
         else serverObj = { address: server, engine: window.getServerEngine(server), clientConfig: window.CLIENT_CONFIG };
 
-        this.workerA = new Worker("assets/js/gameWorker.js?v=gl6");
-        this.workerB = new Worker("assets/js/gameWorker.js?v=gl6");
-        this.workerC = new Worker("assets/js/gameWorker.js?v=gl6");
+        this.workerA = new Worker("assets/js/gameWorker.js?v=gl7");
+        this.workerB = new Worker("assets/js/gameWorker.js?v=gl7");
+        this.workerC = new Worker("assets/js/gameWorker.js?v=gl7");
 
         var sW = window.innerWidth;
         var sH = window.innerHeight;
@@ -418,30 +418,46 @@ var ContainerManager = (function () {
             midY = this.cameraB.y;
             zC = this.autoZoomDisabled ? manualZ : (this.cameraB.targetZ || this.cameraB.z || 1);
         } else if (bothAlive) {
-            midX = (this.cameraA.x + this.cameraB.x) / 2;
-            midY = (this.cameraA.y + this.cameraB.y) / 2;
-
-            if (this.autoZoomDisabled) {
+            var validA = this.isConnectedA && (this.cameraA.x !== 0 || this.cameraA.y !== 0);
+            var validB = this.isConnectedB && (this.cameraB.x !== 0 || this.cameraB.y !== 0);
+            if (validA && !validB) {
+                midX = this.cameraA.x;
+                midY = this.cameraA.y;
+                zC = this.autoZoomDisabled ? manualZ : (this.cameraA.targetZ || this.cameraA.z || 1);
+            } else if (validB && !validA) {
+                midX = this.cameraB.x;
+                midY = this.cameraB.y;
+                zC = this.autoZoomDisabled ? manualZ : (this.cameraB.targetZ || this.cameraB.z || 1);
+            } else if (!validA && !validB) {
+                midX = refBorder.centerX || 0;
+                midY = refBorder.centerY || 0;
                 zC = manualZ;
             } else {
-                var zA = this.cameraA.z || 1;
-                var zB = this.cameraB.z || 1;
-                var halfWA = (sW / 2) / zA;
-                var halfHA = (sH / 2) / zA;
-                var halfWB = (sW / 2) / zB;
-                var halfHB = (sH / 2) / zB;
+                midX = (this.cameraA.x + this.cameraB.x) / 2;
+                midY = (this.cameraA.y + this.cameraB.y) / 2;
 
-                var dxA = Math.abs(this.cameraA.x - midX) + halfWA;
-                var dxB = Math.abs(this.cameraB.x - midX) + halfWB;
-                var dyA = Math.abs(this.cameraA.y - midY) + halfHA;
-                var dyB = Math.abs(this.cameraB.y - midY) + halfHB;
+                if (this.autoZoomDisabled) {
+                    zC = manualZ;
+                } else {
+                    var zA = this.cameraA.z || 1;
+                    var zB = this.cameraB.z || 1;
+                    var halfWA = (sW / 2) / zA;
+                    var halfHA = (sH / 2) / zA;
+                    var halfWB = (sW / 2) / zB;
+                    var halfHB = (sH / 2) / zB;
 
-                var maxHalfW = Math.max(dxA, dxB);
-                var maxHalfH = Math.max(dyA, dyB);
-                var marginFactor = 1.1;
+                    var dxA = Math.abs(this.cameraA.x - midX) + halfWA;
+                    var dxB = Math.abs(this.cameraB.x - midX) + halfWB;
+                    var dyA = Math.abs(this.cameraA.y - midY) + halfHA;
+                    var dyB = Math.abs(this.cameraB.y - midY) + halfHB;
 
-                zC = Math.min(sW / (maxHalfW * 2 * marginFactor), sH / (maxHalfH * 2 * marginFactor));
-                if (zC < 0.00001) zC = 0.00001;
+                    var maxHalfW = Math.max(dxA, dxB);
+                    var maxHalfH = Math.max(dyA, dyB);
+                    var marginFactor = 1.1;
+
+                    zC = Math.min(sW / (maxHalfW * 2 * marginFactor), sH / (maxHalfH * 2 * marginFactor));
+                    if (zC < 0.00001) zC = 0.00001;
+                }
             }
         } else {
             var specCam = this.activeContainer === "B" ? this.cameraB : this.cameraA;
@@ -746,6 +762,11 @@ var ContainerManager = (function () {
         this.overlayShown = false;
         var el = document.getElementById("overlays");
         if (el) el.style.display = "none";
+        try {
+            if (document.activeElement && typeof document.activeElement.blur === "function") {
+                document.activeElement.blur();
+            }
+        } catch (e) {}
     };
 
     ContainerManager.prototype.toggleOverlay = function () {

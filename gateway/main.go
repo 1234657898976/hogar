@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -20,6 +21,10 @@ import (
 type ServicesConfig struct {
 	SimIntlinkListen      string   `json:"simIntlinkListen"`
 	SimSecondaryIntlink   string   `json:"simSecondaryIntlink,omitempty"`
+	ClusterMode           string   `json:"clusterMode,omitempty"`
+	SimShards             []string `json:"simShards,omitempty"`
+	ShardRebalanceSec     int      `json:"shardRebalanceSec,omitempty"`
+	ShardMargin           float64  `json:"shardMargin,omitempty"`
 	AutoFailover          bool     `json:"autoFailover,omitempty"`
 	GatewayListen         string   `json:"gatewayListen"`
 	AdminListen           string   `json:"adminListen"`
@@ -107,6 +112,7 @@ func loadJSON[T any](path string, dst *T) error {
 	if err != nil {
 		return err
 	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	return json.Unmarshal(raw, dst)
 }
 
@@ -151,6 +157,8 @@ func buildMux(dataDir, webDir string, svc ServicesConfig, router *SimRouter, p2p
 	statsSnapshot := func() map[string]any {
 		return map[string]any{
 			"simConnected":        router.IsConnected(),
+			"clusterMode":         router.ClusterMode(),
+			"shardEpoch":          router.ShardEpoch(),
 			"activeSimNode":       router.ActiveKey(),
 			"simNodes":            router.NodeStatuses(),
 			"lastCheckpointBytes": router.LastCheckpointBytes(),
@@ -312,7 +320,7 @@ func buildMux(dataDir, webDir string, svc ServicesConfig, router *SimRouter, p2p
 			}
 		}()
 
-		connID, simLink, err := router.RegisterConn(func(msgType byte, payload []byte) {
+		rc, err := router.RegisterConn(func(msgType byte, payload []byte) {
 			if msgType == msgClose {
 				select {
 				case outCh <- wsOutMsg{msgType: msgClose, payload: payload}:
@@ -341,15 +349,14 @@ func buildMux(dataDir, webDir string, svc ServicesConfig, router *SimRouter, p2p
 		}
 		defer func() {
 			close(wsDone)
-			simLink.UnregisterConn(connID)
-			_ = simLink.SendClose(connID, 0)
+			rc.Close(0)
 			<-writerDone
 		}()
 
 		st.activeConns.Add(1)
 		defer st.activeConns.Add(-1)
 
-		_ = simLink.SendOpen(connID, r.RemoteAddr)
+		_ = rc.SendOpen(r.RemoteAddr)
 
 		winStart := time.Now()
 		winCount := 0
@@ -381,7 +388,7 @@ func buildMux(dataDir, webDir string, svc ServicesConfig, router *SimRouter, p2p
 				}
 				st.framesIn.Add(1)
 				st.bytesIn.Add(uint64(len(payload)))
-				if err := simLink.Send(msgData, connID, payload); err != nil {
+				if err := rc.SendData(payload); err != nil {
 					ws.CloseWithCode(4004, "sim disconnected")
 					return
 				}
@@ -475,6 +482,8 @@ func main() {
 	listenOverride := flag.String("listen", "", "optional gateway listen address override")
 	simOverride := flag.String("sim", "", "optional primary sim INTLINK address override")
 	simSecondaryOverride := flag.String("sim-secondary", "", "optional secondary standby sim INTLINK address override")
+	clusterModeOverride := flag.String("cluster-mode", "", "optional cluster mode: 'standby' or 'sharded'")
+	simShardsOverride := flag.String("sim-shards", "", "optional comma-separated slave shard INTLINK addresses")
 	p2pOverride := flag.String("p2p", "", "optional P2P override: 'on' or 'off'")
 	rateLimitOverride := flag.Int("rate-limit", 0, "optional per-second WS/RTC frame rate limit override")
 	maxIPConnsOverride := flag.Int("max-ip-conns", 0, "optional max concurrent connections per IP override")
@@ -493,6 +502,18 @@ func main() {
 	}
 	if *simSecondaryOverride != "" {
 		svc.SimSecondaryIntlink = *simSecondaryOverride
+	}
+	if *clusterModeOverride != "" {
+		svc.ClusterMode = *clusterModeOverride
+	}
+	if *simShardsOverride != "" {
+		parts := strings.Split(*simShardsOverride, ",")
+		svc.SimShards = svc.SimShards[:0]
+		for _, p := range parts {
+			if t := strings.TrimSpace(p); t != "" {
+				svc.SimShards = append(svc.SimShards, t)
+			}
+		}
 	}
 	p2pEnabled := true
 	if svc.P2PEnabled != nil {
@@ -523,7 +544,37 @@ func main() {
 		log.Fatalf("auth init: %v", err)
 	}
 
-	router := NewSimRouter(svc.SimIntlinkListen, svc.SimSecondaryIntlink, "agar2-v2-gateway", svc.AutoFailover)
+	var router *SimRouter
+	if strings.EqualFold(svc.ClusterMode, "sharded") {
+		router = NewSimRouter(svc.SimIntlinkListen, "", "agar2-v2-gateway", svc.AutoFailover)
+		var wc struct {
+			Width       float64 `json:"width"`
+			Height      float64 `json:"height"`
+			FoodAmount  int     `json:"foodAmount"`
+			VirusAmount int     `json:"virusAmount"`
+		}
+		_ = loadJSON(filepath.Join(*dataDir, "world.json"), &wc)
+		var bc struct {
+			Enabled bool `json:"enabled"`
+			Count   int  `json:"count"`
+		}
+		_ = loadJSON(filepath.Join(*dataDir, "bots", "behavior.json"), &bc)
+		totalBots := 0
+		if bc.Enabled {
+			totalBots = bc.Count
+		}
+		router.ConfigureSharding(ShardWorldParams{
+			Width:        wc.Width,
+			Height:       wc.Height,
+			TotalFood:    wc.FoodAmount,
+			TotalVirus:   wc.VirusAmount,
+			TotalBots:    totalBots,
+			RebalanceSec: svc.ShardRebalanceSec,
+			Margin:       svc.ShardMargin,
+		}, svc.SimShards)
+	} else {
+		router = NewSimRouter(svc.SimIntlinkListen, svc.SimSecondaryIntlink, "agar2-v2-gateway", svc.AutoFailover)
+	}
 	router.Start()
 	defer router.Stop()
 

@@ -25,14 +25,23 @@ const (
 	msgOpen       = 0x03
 	msgData       = 0x04
 	msgClose      = 0x05
-	msgShardState = 0x06
-	msgShardAck   = 0x07
-	msgControl    = 0x08
+	msgShardState    = 0x06
+	msgShardAck      = 0x07
+	msgControl       = 0x08
+	msgBoundarySync  = 0x09
+	msgEntityMigrate = 0x0A
+	msgShardLoad     = 0x0B
+	msgShardMerge    = 0x0C
 
 	ctrlHandoffPrepare = 6
 	ctrlHandoffCommit  = 7
 	ctrlHandoffAbort   = 8
 	ctrlMetrics        = 10
+	ctrlWorldReset     = 11
+	ctrlShardMap       = 12
+	ctrlGlobalLB       = 13
+	ctrlChatBroadcast  = 14
+	ctrlSessionBind    = 15
 
 	closeReasonMigrating byte = 10
 )
@@ -151,10 +160,14 @@ type SimLink struct {
 	nextID atomic.Uint64
 	stopCh chan struct{}
 
-	onControl    func(subtype byte, body string)
-	onShardState func(handoffID uint64, blob []byte)
-	onShardAck   func(handoffID uint64, ok bool)
-	onDisconnect func() bool
+	onControl       func(subtype byte, body string)
+	onShardState    func(handoffID uint64, blob []byte)
+	onShardAck      func(handoffID uint64, ok bool)
+	onBoundarySync  func(targetShardID uint64, payload []byte)
+	onEntityMigrate func(targetShardID uint64, payload []byte)
+	onShardLoad     func(payload []byte)
+	onConnect       func()
+	onDisconnect    func() bool
 }
 
 func NewSimLink(addr, name string) *SimLink {
@@ -199,10 +212,35 @@ func (s *SimLink) RegisterConn(onFrame func(byte, []byte)) (uint64, error) {
 	return id, nil
 }
 
+func (s *SimLink) RegisterExistingConn(id uint64, onFrame func(byte, []byte)) error {
+	if !s.connected.Load() {
+		return errors.New("sim offline")
+	}
+	s.connsMu.Lock()
+	s.conns[id] = onFrame
+	s.connsMu.Unlock()
+	return nil
+}
+
+func (s *SimLink) TakeConn(id uint64) func(byte, []byte) {
+	s.connsMu.Lock()
+	cb := s.conns[id]
+	delete(s.conns, id)
+	s.connsMu.Unlock()
+	return cb
+}
+
 func (s *SimLink) UnregisterConn(id uint64) {
 	s.connsMu.Lock()
 	delete(s.conns, id)
 	s.connsMu.Unlock()
+}
+
+func (s *SimLink) ConnCount() int {
+	s.connsMu.RLock()
+	n := len(s.conns)
+	s.connsMu.RUnlock()
+	return n
 }
 
 func (s *SimLink) Send(msgType byte, connID uint64, payload []byte) error {
@@ -251,6 +289,14 @@ func (s *SimLink) SendControl(connID uint64, subtype byte, jsonBody string) erro
 
 func (s *SimLink) SendShardState(handoffID uint64, blob []byte) error {
 	return s.Send(msgShardState, handoffID, blob)
+}
+
+func (s *SimLink) SendShardMerge(handoffID uint64, blob []byte) error {
+	return s.Send(msgShardMerge, handoffID, blob)
+}
+
+func (s *SimLink) SendRawFrame(msgType byte, connID uint64, payload []byte) error {
+	return s.Send(msgType, connID, payload)
 }
 
 func (s *SimLink) CloseAllConns(reason byte) {
@@ -311,6 +357,9 @@ func (s *SimLink) loop() {
 		s.mu.Unlock()
 		s.connected.Store(true)
 		log.Printf("[simlink] connected to %s", s.addr)
+		if s.onConnect != nil {
+			go s.onConnect()
+		}
 
 		hbDone := make(chan struct{})
 		go func() {
@@ -389,6 +438,24 @@ func (s *SimLink) loop() {
 				if s.onShardAck != nil {
 					ok := len(f.Payload) > 0 && f.Payload[0] == 1
 					s.onShardAck(f.ConnID, ok)
+				}
+				continue
+			}
+			if f.MsgType == msgBoundarySync {
+				if s.onBoundarySync != nil {
+					s.onBoundarySync(f.ConnID, f.Payload)
+				}
+				continue
+			}
+			if f.MsgType == msgEntityMigrate {
+				if s.onEntityMigrate != nil {
+					s.onEntityMigrate(f.ConnID, f.Payload)
+				}
+				continue
+			}
+			if f.MsgType == msgShardLoad {
+				if s.onShardLoad != nil {
+					s.onShardLoad(f.Payload)
 				}
 				continue
 			}
